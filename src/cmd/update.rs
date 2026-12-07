@@ -31,14 +31,15 @@ asks whether to update that branch first (and so on down the stack). Pass --stac
 so without asking, or --no-stack to only update the named branches and report the base
 as behind. Without a terminal to ask on, update refuses until one of them decides.
 
-Pass --push to push every updated (or already up-to-date) branch afterwards, if that is
-a fast-forward or creates the remote branch. Branches go where `git push` would push them
-(branch.<name>.pushRemote, else remote.pushDefault, else the upstream); an already
-merged branch whose upstream was deleted is not pushed. A branch whose rebase rewrote commits that were
-already pushed is listed as needing a force-push. --push=ask asks before each force-push
+Pass --push to push every updated (or already up-to-date) branch afterwards. Branches go
+where `git push` would push them (branch.<name>.pushRemote, else remote.pushDefault, else
+the upstream); an already merged branch whose upstream was deleted is not pushed. A
+fast-forward (or creating the remote branch) just happens; a branch whose rebase rewrote
+commits that were already pushed needs a force-push, and --push asks before each one
 (without a terminal, update refuses to run when a branch would need one, or with --sync
-at all, until --push=ff, --push=force or --no-push decides), and --push=force
-force-pushes without asking. A force-push only goes through if the
+at all, until --push=ff, --push=force or --no-push decides). --push=ff never
+force-pushes and lists such branches as needing one, and --push=force force-pushes
+without asking. A force-push only goes through if the
 remote branch is still where the last fetch saw it (--force-with-lease).
 
 Pass --sync to run `git mate sync` first, bringing the base branches up to date with their
@@ -95,9 +96,9 @@ pub struct UpdateArgs {
         value_name = "MODE",
         num_args = 0..=1,
         require_equals = true,
-        default_missing_value = "ff",
+        default_missing_value = "ask",
         conflicts_with = "no_push",
-        help = "Push the branches afterwards; force-pushes only with `ask` or `force` [default: mate.update.push, else no push]"
+        help = "Push the branches afterwards; `ask` (the default) asks before a force-push, `ff` never force-pushes, `force` doesn't ask [default: mate.update.push, else no push]"
     )]
     pub push: Option<PushMode>,
     #[arg(long, help = "Don't push, even if mate.update.push is set")]
@@ -413,8 +414,8 @@ fn push_mode(args: &UpdateArgs) -> Result<Option<PushMode>, String> {
     };
     match value.to_ascii_lowercase().as_str() {
         "false" | "no" | "off" | "0" => Ok(None),
-        "ff" | "true" | "yes" | "on" | "1" => Ok(Some(PushMode::Ff)),
-        "ask" => Ok(Some(PushMode::Ask)),
+        "ff" => Ok(Some(PushMode::Ff)),
+        "ask" | "true" | "yes" | "on" | "1" => Ok(Some(PushMode::Ask)),
         "force" => Ok(Some(PushMode::Force)),
         _ => Err(format!(
             "invalid value for mate.update.push: {value:?}; expected \"false\", \"ff\", \"ask\" or \"force\""

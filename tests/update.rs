@@ -886,12 +886,26 @@ fn push_creates_remote_branch_and_sets_upstream() {
 }
 
 #[test]
-fn push_does_not_force_by_default() {
+fn push_asks_by_default_so_needs_a_decision_without_terminal() {
+    let setup = remote_feature_behind_main(true);
+    let dir = setup.local_path();
+    let remote_before = remote_tip(&setup, "feature");
+    let local_before = tip(dir, "feature");
+
+    let data = update_decision_required(dir, &["--push"]);
+    assert_eq!(data["setting"], "mate.update.push");
+    assert_eq!(data["needsForcePush"], serde_json::json!(["feature"]));
+    assert_eq!(tip(dir, "feature"), local_before);
+    assert_eq!(remote_tip(&setup, "feature"), remote_before);
+}
+
+#[test]
+fn push_ff_does_not_force() {
     let setup = remote_feature_behind_main(true);
     let dir = setup.local_path();
     let remote_before = remote_tip(&setup, "feature");
 
-    let data = update_json(dir, &["--push"]);
+    let data = update_json(dir, &["--push=ff"]);
     let feature = entry(&data, "feature");
     assert_eq!(feature["action"], "rebased");
     assert_eq!(feature["push"], "needs-force-push");

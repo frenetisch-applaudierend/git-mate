@@ -237,14 +237,14 @@ first. `--stack` does so without asking, `--no-stack` never does and reports the
 behind (`parentBehind` in `--json`). Set `mate.update.stack` to `true` or `false` to decide
 once for all runs.
 
-**Pushing.** `--push` pushes each updated (or already up-to-date) branch afterwards when
-that is a fast-forward or creates the remote branch. It pushes where `git push` would: to
+**Pushing.** `--push` pushes each updated (or already up-to-date) branch afterwards. It pushes where `git push` would: to
 `branch.<name>.pushRemote` or `remote.pushDefault` if set, else to the upstream (setting
 `origin` as upstream when there is none yet). A branch that is already merged and whose
 upstream was deleted is not pushed, so the remote branch isn't brought back
 (`push: "skipped"`). A rebased
-branch that was pushed before needs a force-push: `--push` only reports it, `--push=ask`
-asks first, `--push=force` just does it. A force-push uses `--force-with-lease` against
+branch that was pushed before needs a force-push: `--push` (same as `--push=ask`) asks
+first, `--push=ff` only reports it, `--push=force` just does it. Fast-forwards are pushed
+without asking. A force-push uses `--force-with-lease` against
 what the last fetch saw, so it fails rather than overwrite commits someone else pushed
 meanwhile.
 
@@ -268,8 +268,8 @@ git mate update --all               # update every branch, whole stacks included
 git mate update --onto main         # rebase onto main, whatever the detected base
 git mate update --all --dry-run     # preview
 git mate update --stack             # also update the branches it is stacked on
-git mate update --sync --push       # sync first, push afterwards (no force-push)
-git mate update --push=ask          # ask before force-pushing a rebased branch
+git mate update --push              # push afterwards, asking before a force-push
+git mate update --sync --push=ff    # sync first, push afterwards (no force-push)
 git config mate.update.strategy merge  # merge by default
 git config mate.update.sync true       # always sync first
 ```
@@ -372,7 +372,7 @@ git config mate.worktreeRoot "../worktrees"
 | `mate.sync.diverged` | `merge` / `rebase` / `skip` | How `git mate sync` handles branches that diverged from their upstream when `--diverged` is omitted (default: `merge`) |
 | `mate.update.strategy` | `rebase` / `merge` | How `git mate update` brings in the base when `--strategy` (or `--rebase` / `--merge`) is omitted (default: `rebase`) |
 | `mate.update.stack` | `ask` / `true` / `false` | Whether `git mate update` also updates the branches a branch is stacked on when they are behind (default: `ask`) |
-| `mate.update.push` | `false` / `ff` / `ask` / `force` | Whether and how `git mate update` pushes afterwards (default: `false`) |
+| `mate.update.push` | `false` / `ff` / `ask` / `force` | Whether and how `git mate update` pushes afterwards; `true` means `ask` (default: `false`) |
 | `mate.update.sync` | boolean | Run `git mate sync` before `git mate update` (default: `false`) |
 | `mate.shellIntegration` | `false` / `true` / `force` | Control the `git()` shell wrapper (default: `false`) |
 
