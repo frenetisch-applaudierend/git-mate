@@ -184,7 +184,9 @@ pub fn print(outcomes: &[UpdateOutcome]) {
     );
     print_section(
         style("Up to date").dim().bold(),
-        outcomes.iter().filter(|o| o.action == "up-to-date"),
+        outcomes
+            .iter()
+            .filter(|o| o.action == "up-to-date" && !o.needs_attention()),
         column,
     );
 
