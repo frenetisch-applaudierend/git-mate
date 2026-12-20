@@ -352,6 +352,19 @@ src/cmd/resolve_report.rs human output and interactive review
    filtered from `list_worktrees()`, `update`/`sync`/`finish`/`finish --all` guards for
    pending branches, `overview` marker, minimal `resolve` listing. Test harness: a fake
    agent script in `tests/common` used via `mate.llm.provider=custom`.
+   *Done on `feat/update-resolve`*, with these differences from the plan above:
+   - The agent runs whenever the operation stopped in progress, also with no unmerged
+     paths (rerere with `autoUpdate` stops a rebase that way); only a failure to start
+     at all gives the plain conflict outcome, with the error in `reason`.
+   - `dropped`: an original commit with neither its patch-id nor its subject in
+     `base-tip..HEAD`; PR 3's classification replaces this.
+   - Until `resolve show` exists, hints name `resolve accept` (pending) or
+     `resolve reject` (failed, orphaned).
+   - `finish` refuses with `resolution_pending`; `sync` also skips branches containing
+     a resolution's `oldTip` (stacked children), except the default branch.
+   - `startedAt` is unix seconds; process start times come from `ps -o stat=,lstart=`,
+     and a zombie counts as gone.
+   - The agent gets `GIT_EDITOR=true`, so `rebase --continue` never waits for an editor.
 3. **`feat(resolve)`: review.** `classify`, `resolve show [--json]` with patches,
    `resolve open`, interactive review prompt in `update` and bare `resolve`.
 4. **`feat(update)`: `--resolve=auto`.** Auto-accept on no warnings; stacks continue in
