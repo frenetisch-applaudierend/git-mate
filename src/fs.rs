@@ -74,6 +74,19 @@ fn path_is_blacklisted(rel_path: &str) -> bool {
 /// Copy ignored local config files from `src` to `dst` and return how many
 /// were copied.
 pub fn copy_ignored_files(src: &std::path::Path, dst: &std::path::Path) -> Result<usize, String> {
+    let copied = copy_ignored_files_quietly(src, dst)?;
+    if copied > 0 {
+        crate::output::copied(&copied_local_config_files_message(copied));
+    }
+    Ok(copied)
+}
+
+/// [`copy_ignored_files`] without reporting how many were copied, for a
+/// worktree the user never sees.
+pub fn copy_ignored_files_quietly(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<usize, String> {
     let Some(local_config_paths) = local_config_paths(src)? else {
         return Ok(0);
     };
@@ -87,9 +100,6 @@ pub fn copy_ignored_files(src: &std::path::Path, dst: &std::path::Path) -> Resul
         } else {
             copied += copy_file(src, dst, &rel_path) as usize;
         }
-    }
-    if copied > 0 {
-        crate::output::copied(&copied_local_config_files_message(copied));
     }
     Ok(copied)
 }

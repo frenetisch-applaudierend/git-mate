@@ -5,7 +5,41 @@ pub struct WorktreeEntry {
     pub branch: Option<String>, // short name e.g. "feature/login", None if detached
 }
 
+/// Every worktree, the main one first, leaving out the hidden ones in which
+/// `update --resolve` has an agent resolve conflicts: no other command may
+/// see, switch to or remove those.
 pub fn list_worktrees() -> Result<Vec<WorktreeEntry>, String> {
+    let hidden = hidden_worktree_roots();
+    Ok(list_all_worktrees()?
+        .into_iter()
+        .filter(|wt| !hidden.iter().any(|root| wt.path.starts_with(root)))
+        .collect())
+}
+
+/// The repository's git directory shared by all worktrees, as an absolute
+/// path.
+pub fn git_common_dir() -> Result<std::path::PathBuf, String> {
+    run_output(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .map(|s| std::path::PathBuf::from(s.trim()))
+}
+
+/// Where hidden resolution worktrees live, as git reports it and with
+/// symlinks resolved, since either may show up in `git worktree list`.
+fn hidden_worktree_roots() -> Vec<std::path::PathBuf> {
+    let Ok(common) = git_common_dir() else {
+        return Vec::new();
+    };
+    let root = common.join("mate").join("resolve");
+    let mut roots = vec![root.clone()];
+    if let Ok(canonical) = std::fs::canonicalize(&root)
+        && canonical != root
+    {
+        roots.push(canonical);
+    }
+    roots
+}
+
+fn list_all_worktrees() -> Result<Vec<WorktreeEntry>, String> {
     let stdout = run_output(&["worktree", "list", "--porcelain"])?;
     let mut worktrees = Vec::new();
     let mut current_path: Option<std::path::PathBuf> = None;

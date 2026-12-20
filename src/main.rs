@@ -5,10 +5,9 @@ mod complete;
 mod cwd;
 mod fs;
 mod git;
-// Not used yet: `update --resolve` will run the agent.
-#[allow(dead_code, unused_imports)]
 mod llm;
 mod output;
+mod resolution;
 mod shell_protocol;
 
 #[derive(Parser)]
@@ -39,6 +38,7 @@ enum Commands {
     New(cmd::new::NewArgs),
     /// Show every local branch, where it is checked out and how it compares to its upstream
     Overview(cmd::overview::OverviewArgs),
+    Resolve(cmd::resolve::ResolveArgs),
     /// Print instructions for AI coding agents, or install them as a skill
     Skill(cmd::skill::SkillArgs),
     Sync(cmd::sync::SyncArgs),
@@ -86,6 +86,7 @@ fn main() {
         Commands::Init(args) => cmd::init::run(args).map_err(Into::into),
         Commands::New(args) => cmd::new::run(args),
         Commands::Overview(args) => cmd::overview::run(args).map_err(Into::into),
+        Commands::Resolve(args) => cmd::resolve::run(args),
         Commands::Skill(args) => cmd::skill::run(args),
         Commands::Sync(args) => cmd::sync::run(args),
         Commands::Update(args) => cmd::update::run(args),
@@ -105,6 +106,7 @@ fn command_name(command: &Commands) -> &'static str {
         Commands::Init(_) => "init",
         Commands::New(_) => "new",
         Commands::Overview(_) => "overview",
+        Commands::Resolve(_) => "resolve",
         Commands::Skill(_) => "skill",
         Commands::Sync(_) => "sync",
         Commands::Update(_) => "update",

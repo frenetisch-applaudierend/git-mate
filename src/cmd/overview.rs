@@ -34,6 +34,9 @@ struct BranchEntry {
     checkout: Option<WorktreeState>,
     /// Absent when no upstream is configured.
     upstream: Option<Upstream>,
+    /// The status of a resolution waiting for review (`git mate resolve`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolution: Option<&'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -105,6 +108,7 @@ fn overview() -> Result<OverviewData, String> {
         checkouts.push((branch, state, is_current));
     }
 
+    let resolutions = crate::resolution::list()?;
     let mut branches: Vec<BranchEntry> = crate::git::list_branch_tracking()?
         .into_iter()
         .map(|(branch, upstream, tracking)| {
@@ -118,12 +122,17 @@ fn overview() -> Result<OverviewData, String> {
                 }
                 None => (None, false),
             };
+            let resolution = resolutions
+                .iter()
+                .find(|r| r.branch == branch)
+                .map(|r| r.status().as_str());
             BranchEntry {
                 current,
                 default: default_branch.as_deref() == Some(branch.as_str()),
                 branch,
                 checkout,
                 upstream: upstream.map(|name| upstream_entry(name, tracking)),
+                resolution,
             }
         })
         .collect();
@@ -177,7 +186,16 @@ fn print(data: &OverviewData) {
             name: &b.branch,
             location: location(b.checkout.as_ref()),
             upstream: upstream_text(b.upstream.as_ref()),
-            notes: b.checkout.as_ref().map(notes).unwrap_or_default(),
+            notes: {
+                let mut notes = b.checkout.as_ref().map(notes).unwrap_or_default();
+                if let Some(status) = b.resolution {
+                    notes.push((
+                        format!("resolution {status}"),
+                        console::Style::new().yellow().bold(),
+                    ));
+                }
+                notes
+            },
         })
         .chain(data.detached.iter().map(|wt| Row {
             current: false,

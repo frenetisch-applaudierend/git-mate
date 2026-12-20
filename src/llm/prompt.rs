@@ -3,14 +3,15 @@
 use std::fmt::Write;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Operation {
     Rebase,
     Merge,
 }
 
 impl Operation {
-    fn noun(self) -> &'static str {
+    pub fn noun(self) -> &'static str {
         match self {
             Operation::Rebase => "rebase",
             Operation::Merge => "merge",

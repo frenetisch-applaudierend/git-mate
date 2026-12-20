@@ -228,7 +228,6 @@ impl Invocation {
         Ok(RunningAgent {
             child: Some(child),
             started,
-            log_path: log_path.to_path_buf(),
         })
     }
 }
@@ -238,7 +237,6 @@ impl Invocation {
 pub struct RunningAgent {
     child: Option<std::process::Child>,
     started: Instant,
-    log_path: PathBuf,
 }
 
 impl RunningAgent {
@@ -255,7 +253,6 @@ impl RunningAgent {
         Ok(AgentRun {
             exit_code: status.code(),
             duration: self.started.elapsed(),
-            log_path: std::mem::take(&mut self.log_path),
         })
     }
 }
@@ -275,14 +272,6 @@ pub struct AgentRun {
     /// `None` when the agent was killed by a signal.
     pub exit_code: Option<i32>,
     pub duration: Duration,
-    /// The agent's stdout and stderr.
-    pub log_path: PathBuf,
-}
-
-impl AgentRun {
-    pub fn succeeded(&self) -> bool {
-        self.exit_code == Some(0)
-    }
 }
 
 #[cfg(test)]
@@ -418,8 +407,6 @@ mod tests {
         assert_ne!(agent.pid(), 0);
         let run = agent.wait().unwrap();
         assert_eq!(run.exit_code, Some(3));
-        assert!(!run.succeeded());
-        assert_eq!(run.log_path, log);
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(read("stdin.txt"), "fix it");
         assert_eq!(read("env.txt"), "fix it");

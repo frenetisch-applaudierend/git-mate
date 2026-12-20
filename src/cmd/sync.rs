@@ -282,9 +282,18 @@ pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
     let mut deletion_candidates: Vec<Candidate> = Vec::new();
     let mut local_candidates: Vec<Candidate> = Vec::new();
 
+    // Branches with a resolution under review, and those stacked on them, are
+    // neither moved nor deleted until it is accepted or rejected.
+    let resolutions = crate::resolution::list()?;
+
     progress.update(&format!("Syncing {} branches…", branches.len()));
     for tip in &branches {
         let branch = &tip.branch;
+        if let Some(reason) = frozen_by_resolution(branch, &tip.sha, &resolutions, &default_branch)?
+        {
+            branch_outcomes.push(BranchOutcome::needs_attention(branch, &reason, &reason));
+            continue;
+        }
         let Some(upstream) = &tip.upstream else {
             let outcome = if !has_remote || default_branch.local.as_deref() == Some(branch) {
                 BranchOutcome::no_upstream(branch)
@@ -525,6 +534,31 @@ pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
         },
         ignored_decisions,
     })
+}
+
+/// Why sync must leave `branch` (at `sha`) alone: it has a resolution under
+/// review, or is stacked on a branch that has one.
+fn frozen_by_resolution(
+    branch: &str,
+    sha: &str,
+    resolutions: &[crate::resolution::State],
+    default_branch: &DefaultBranch,
+) -> Result<Option<String>, String> {
+    for state in resolutions {
+        if state.branch == branch {
+            return Ok(Some(format!(
+                "its resolution is {}; review it with git mate resolve",
+                state.status().as_str()
+            )));
+        }
+        if default_branch.local.as_deref() != Some(branch)
+            && sha != state.old_tip
+            && crate::git::is_ancestor(&state.old_tip, sha)?
+        {
+            return Ok(Some(format!("waiting for review of {}", state.branch)));
+        }
+    }
+    Ok(None)
 }
 
 /// Point out that `git mate update` would bring the current branch up to

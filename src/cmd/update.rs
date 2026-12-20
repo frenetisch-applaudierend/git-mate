@@ -1,5 +1,6 @@
 use super::update_push::{self, PushMode};
 use super::update_report::{self as report, ParentBehind, Strategy, UpdateOutcome, commits};
+use super::update_resolve::{self, ResolveMode};
 use crate::git::{Base, BaseSource, Detection, Integration};
 
 #[derive(clap::Args)]
@@ -45,9 +46,18 @@ remote branch is still where the last fetch saw it (--force-with-lease).
 Pass --sync to run `git mate sync` first, bringing the base branches up to date with their
 remotes.
 
+Pass --resolve to hand a branch whose rebase or merge would conflict to a coding agent
+(mate.llm.provider; only `claude`, or `custom` with mate.llm.command, for now). git-mate
+starts the rebase or merge in a hidden worktree under .git/mate/resolve/ and the agent
+finishes it there; it may amend or add commits and run the project's checks, but not
+push. The branch itself is left as it was: the result waits for review with
+`git mate resolve`, which accepts or rejects it. Until then, update and sync leave the
+branch and the branches stacked on it alone, and finish refuses it.
+
 Settings: mate.update.strategy (`rebase` or `merge`), mate.update.stack (`ask`, `true` or
-`false`), mate.update.push (`false`, `ff`, `ask` or `force`) and mate.update.sync (a
-boolean) set the defaults for the flags above."
+`false`), mate.update.push (`false`, `ff`, `ask` or `force`), mate.update.sync (a
+boolean) and mate.update.resolve (`false` or `review`) set the defaults for the flags
+above."
 )]
 pub struct UpdateArgs {
     #[arg(
@@ -111,6 +121,22 @@ pub struct UpdateArgs {
     pub sync: bool,
     #[arg(long, help = "Don't sync first, even if mate.update.sync is set")]
     pub no_sync: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "review",
+        conflicts_with = "no_resolve",
+        help = "Have a coding agent resolve conflicts, for review with `git mate resolve` [default: mate.update.resolve, else don't]"
+    )]
+    pub resolve: Option<ResolveMode>,
+    #[arg(
+        long,
+        help = "Don't resolve conflicts, even if mate.update.resolve is set"
+    )]
+    pub no_resolve: bool,
     #[arg(long, help = "Preview what would be updated without changing anything")]
     pub dry_run: bool,
 }
@@ -173,6 +199,11 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
     let push = push_mode(&args)?;
     let dry_run = args.dry_run;
     let sync_first = sync_enabled(&args)?;
+    // Without an agent to hand conflicts to, fail before anything changes.
+    let llm = match update_resolve::mode(args.resolve, args.no_resolve)? {
+        Some(ResolveMode::Review) => Some(crate::llm::Config::read()?),
+        None => None,
+    };
     // Without anybody to ask, `ask` needs the answer up front, before
     // anything changes. Which stacked parents are behind, and which branches
     // will need a force-push, is only known after a sync, so with a sync
@@ -261,6 +292,7 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
             strategy,
             &worktrees,
             Some(PushMode::Ff),
+            llm.as_ref(),
             true,
         );
         let force: Vec<&str> = predicted
@@ -276,7 +308,15 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
             .with_detail("needsForcePush", &force));
         }
     }
-    let outcomes = execute(plans, &default_branch, strategy, &worktrees, push, dry_run);
+    let outcomes = execute(
+        plans,
+        &default_branch,
+        strategy,
+        &worktrees,
+        push,
+        llm.as_ref(),
+        dry_run,
+    );
 
     if crate::output::json_mode() {
         crate::output::emit_json_success(
@@ -300,23 +340,45 @@ fn execute(
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
     push: Option<PushMode>,
+    llm: Option<&crate::llm::Config>,
     dry_run: bool,
 ) -> Vec<UpdateOutcome> {
     // Branches this run moved (or, under --dry-run, would move), so a
     // dry run can tell what would happen to the branches stacked on them.
     let mut moved = std::collections::HashSet::new();
+    // Branches whose resolution is under review (or would be), and those
+    // stacked on them: none of them may move.
+    let mut waiting = std::collections::HashSet::new();
     let mut outcomes = Vec::new();
     for plan in stack_order(plans, default_branch) {
         let mut outcome = UpdateOutcome::new(&plan.branch, strategy, dry_run);
         outcome.parent_behind = plan.parent_behind;
-        let mut outcome = match plan.detection {
-            Ok(Detection::Found(base)) => {
+        let frozen = update_resolve::frozen(&plan.branch);
+        let parent_waiting = match &plan.detection {
+            Ok(Detection::Found(base)) => update_resolve::waiting_for(&base.branch, &waiting)
+                .map(|w| w.then(|| base.branch.clone())),
+            _ => Ok(None),
+        };
+        let mut outcome = match (frozen, parent_waiting, plan.detection) {
+            (Err(e), _, _) | (_, Err(e), _) => outcome.failed(e),
+            (Ok(Some((reason, hint))), _, _) => outcome.skipped(reason, hint),
+            (_, Ok(Some(parent)), detection) => {
+                if let Ok(Detection::Found(base)) = &detection {
+                    outcome = outcome.with_base(base);
+                }
+                outcome.skipped(
+                    format!("waiting for review of {parent}"),
+                    Some(format!("git mate resolve accept {parent}")),
+                )
+            }
+            (_, _, Ok(Detection::Found(base))) => {
                 let base_moved = moved.contains(&base.branch);
                 update_branch(
                     &plan.branch,
                     &base,
                     strategy,
                     worktrees,
+                    llm,
                     dry_run,
                     base_moved,
                 )
@@ -326,7 +388,7 @@ fn execute(
                 })
                 .unwrap_or_else(|e| outcome.with_base(&base).failed(e))
             }
-            Ok(Detection::Ambiguous(candidates)) => outcome.skipped(
+            (_, _, Ok(Detection::Ambiguous(candidates))) => outcome.skipped(
                 format!(
                     "could not tell which branch it is based on: {}",
                     candidates.join(", ")
@@ -337,10 +399,18 @@ fn execute(
                     candidates.join("|")
                 )),
             ),
-            Err(e) => outcome.failed(e),
+            (_, _, Err(e)) => outcome.failed(e),
         };
         if matches!(outcome.action, "rebased" | "merged") {
             moved.insert(outcome.branch.clone());
+        }
+        if matches!(outcome.action, "resolved" | "would-resolve")
+            || outcome
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("waiting for review of "))
+        {
+            waiting.insert(outcome.branch.clone());
         }
         if let Some(mode) = push {
             update_push::push(&mut outcome, mode, dry_run);
@@ -714,6 +784,7 @@ fn update_branch(
     base: &Base,
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
+    llm: Option<&crate::llm::Config>,
     dry_run: bool,
     base_moved: bool,
 ) -> Result<UpdateOutcome, String> {
@@ -791,7 +862,7 @@ fn update_branch(
             outcome
         }
         Integration::Conflict => {
-            let (verb, hint) = match strategy {
+            let (reason, hint) = match strategy {
                 Strategy::Rebase => (
                     format!("rebasing onto {} would conflict", base.branch),
                     rebase_command(branch, base, worktree.as_deref()),
@@ -804,7 +875,29 @@ fn update_branch(
                     },
                 ),
             };
-            outcome.skipped(verb, Some(hint))
+            match llm {
+                Some(_) if dry_run => {
+                    outcome.action = "would-resolve";
+                    outcome.reason = Some(reason);
+                    outcome
+                }
+                Some(llm) => update_resolve::resolve(
+                    outcome,
+                    update_resolve::Conflict {
+                        branch,
+                        base,
+                        base_ref: &base_ref,
+                        base_tip: &base_tip,
+                        old_tip: &tip,
+                        strategy,
+                        worktree: worktree.as_deref(),
+                        reason,
+                        hint,
+                    },
+                    llm,
+                ),
+                None => outcome.skipped(reason, Some(hint)),
+            }
         }
         Integration::Unavailable(e) => outcome.skipped(
             format!("could not rebase: {e}"),

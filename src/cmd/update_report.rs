@@ -27,7 +27,9 @@ pub struct ParentBehind {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateOutcome {
     pub branch: String,
-    /// `up-to-date`, `rebased`, `merged`, `skipped` or `failed`.
+    /// `up-to-date`, `rebased`, `merged`, `resolved` (an agent resolved
+    /// its conflicts; the result waits for review), `would-resolve`
+    /// (`--dry-run --resolve`), `skipped` or `failed`.
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
@@ -56,6 +58,9 @@ pub struct UpdateOutcome {
     pub push: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_reason: Option<String>,
+    /// The resolution an agent made of its conflicts (`resolved`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<crate::resolution::Report>,
     #[serde(skip)]
     pub dry_run: bool,
     /// Where the branch was before updating.
@@ -79,6 +84,7 @@ impl UpdateOutcome {
             hint: None,
             push: None,
             push_reason: None,
+            resolution: None,
             dry_run,
             old_tip: None,
         }
@@ -105,8 +111,10 @@ impl UpdateOutcome {
     }
 
     fn needs_attention(&self) -> bool {
-        matches!(self.action, "skipped" | "failed")
-            || self.stash_kept
+        matches!(
+            self.action,
+            "skipped" | "failed" | "resolved" | "would-resolve"
+        ) || self.stash_kept
             || matches!(self.push, Some("needs-force-push" | "failed"))
     }
 
@@ -132,6 +140,13 @@ impl UpdateOutcome {
             "up-to-date" => format!("up to date with {base}{stacked}"),
             "rebased" => format!("{would}rebased onto {base}{stacked}{behind}"),
             "merged" => format!("{would}merged {base}{stacked}{behind}"),
+            "resolved" => {
+                return super::resolve_report::outcome_detail(self.resolution.as_ref(), base);
+            }
+            "would-resolve" => format!(
+                "{}; would have the agent resolve it",
+                self.reason.as_deref().unwrap_or("would conflict")
+            ),
             _ => {
                 return self
                     .reason
@@ -219,6 +234,7 @@ fn print_section<'a>(
         let (glyph, detail_style) = match outcome.action {
             "rebased" => (style("⤴").blue(), dim),
             "merged" => (style("⇄").blue(), dim),
+            "resolved" | "would-resolve" => (style("✎").yellow(), Style::new()),
             "failed" => (style("✗").red().bold(), Style::new().red()),
             "skipped" => (style("⚠").yellow(), Style::new()),
             _ => (style("·").dim(), dim),
@@ -257,12 +273,16 @@ fn print_section<'a>(
                 style(format!("git mate update {} --push=force", outcome.branch)).cyan()
             );
         }
+        if let Some(resolution) = &outcome.resolution {
+            super::resolve_report::print_outcome_lines(resolution);
+        }
         if let Some(hint) = &outcome.hint {
-            eprintln!(
-                "     {} {}",
-                style("resolve with:").dim(),
-                style(hint).cyan()
-            );
+            let label = if outcome.resolution.is_some() {
+                "next:"
+            } else {
+                "resolve with:"
+            };
+            eprintln!("     {} {}", style(label).dim(), style(hint).cyan());
         }
     }
 }
