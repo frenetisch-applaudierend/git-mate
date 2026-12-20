@@ -321,3 +321,57 @@ pub fn assert_json_error(stdout: &[u8], needles: &[&str]) {
         assert!(message.contains(needle), "unexpected error: {message}");
     }
 }
+
+/// A stand-in for a coding agent, run through `mate.llm.provider=custom`.
+/// It finishes the rebase or merge in its worktree by keeping the branch's
+/// side of each conflict, and writes a summary. `FAKE_AGENT` (words
+/// separated by spaces) changes what it does:
+/// `leave` (exit at once, the operation still in progress), `skip`
+/// (`git rebase --skip` the conflicting commits), `add-commit`,
+/// `move-branch=<name>`, `push=<remote branch>`, `fetch`, `no-summary`,
+/// `exit=<code>`.
+pub const FAKE_AGENT: &str = r#"#!/bin/sh
+set -e
+cat > /dev/null
+has() { case " $FAKE_AGENT " in *" $1 "*) return 0;; esac; return 1; }
+value() { for w in $FAKE_AGENT; do case "$w" in "$1"=*) echo "${w#*=}";; esac; done; }
+rebasing() { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }
+merging() { [ -f "$(git rev-parse --git-path MERGE_HEAD)" ]; }
+has leave && exit 0
+rounds=0
+while rebasing || merging; do
+  rounds=$((rounds + 1)); [ "$rounds" -gt 20 ] && exit 99
+  files=$(git diff --name-only --diff-filter=U)
+  if rebasing; then
+    if has skip; then git rebase --skip >/dev/null 2>&1 || true; continue; fi
+    if [ -n "$files" ]; then git checkout --theirs -- $files; git add -- $files; fi
+    git rebase --continue >/dev/null 2>&1 || true
+  else
+    if [ -n "$files" ]; then git checkout --ours -- $files; git add -- $files; fi
+    git commit -q --no-edit
+  fi
+done
+if has add-commit; then echo agent > agent.txt; git add agent.txt; git commit -q -m "Fix by agent"; fi
+b=$(value move-branch); if [ -n "$b" ]; then git branch -f "$b" HEAD; fi
+p=$(value push); if [ -n "$p" ]; then git push -q origin "HEAD:refs/heads/$p"; fi
+if has fetch; then git fetch -q origin; fi
+has no-summary || echo "Kept the branch's side of file.txt." > "$GIT_MATE_SUMMARY_FILE"
+code=$(value exit)
+exit "${code:-0}"
+"#;
+
+/// Install [`FAKE_AGENT`] as the agent of the repository at `dir`. Keep the
+/// returned directory alive while it is used.
+pub fn install_fake_agent(dir: &std::path::Path) -> TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let agent_dir = TempDir::new().unwrap();
+    let script = agent_dir.path().join("agent.sh");
+    std::fs::write(&script, FAKE_AGENT).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(dir, &["config", "mate.llm.provider", "custom"]);
+    git(
+        dir,
+        &["config", "mate.llm.command", script.to_str().unwrap()],
+    );
+    agent_dir
+}

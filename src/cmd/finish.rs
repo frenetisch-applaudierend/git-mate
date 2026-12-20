@@ -256,6 +256,16 @@ pub(crate) fn finish_branch(
         dry_run,
     } = options;
     let would = if dry_run { "Would finish" } else { "Finished" };
+    if let Some(state) = crate::resolution::blocking(target_branch)? {
+        return Err(crate::output::CommandError::branch(
+            format!(
+                "{target_branch} has a {} resolution; accept or reject it first: git mate resolve accept|reject {target_branch}",
+                state.status().as_str()
+            ),
+            "resolution_pending",
+            target_branch,
+        ));
+    }
     let worktrees = crate::git::list_worktrees()?;
     let main_wt = worktrees.first().ok_or("no worktrees found")?;
     let main_wt_path = main_wt

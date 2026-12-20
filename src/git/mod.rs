@@ -32,9 +32,12 @@ pub use remote::{
     fetch, fetch_all, list_remote_tracking_refs, list_remotes, ls_remote, remote_urls,
 };
 pub use run::{is_verbose, set_verbose};
+/// Plain git invocations, for modules outside `git` that drive git directly.
+pub(crate) use run::{run as run_git, run_output as git_output};
 pub use worktree::{
     OperationTarget, WorktreeEntry, abort_operation, add_worktree, branch_being_rebased,
-    current_worktree_root, expand_tilde, find_main_worktree, is_main_worktree, is_worktree_clean,
-    list_worktrees, operation_in_progress, prune_worktrees, read_worktree_root, remove_worktree,
-    resolve_operation_target, worktree_for_branch, worktree_of_branch, worktree_path,
+    current_worktree_root, expand_tilde, find_main_worktree, git_common_dir, is_main_worktree,
+    is_worktree_clean, list_worktrees, operation_in_progress, prune_worktrees, read_worktree_root,
+    remove_worktree, resolve_operation_target, worktree_for_branch, worktree_of_branch,
+    worktree_path,
 };

@@ -8,7 +8,7 @@ pub fn is_verbose() -> bool {
     *VERBOSE.get().unwrap_or(&false)
 }
 
-pub(super) fn run_output(args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_output(args: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .args(args)
         .stderr(if is_verbose() {
@@ -33,7 +33,7 @@ pub(super) fn run_output(args: &[&str]) -> Result<String, String> {
     }
 }
 
-pub(super) fn run(args: &[&str]) -> Result<(), String> {
+pub(crate) fn run(args: &[&str]) -> Result<(), String> {
     if is_verbose() {
         // Git's stdout goes to our stderr so it can never corrupt the single
         // JSON document a `--json` invocation writes to stdout.
