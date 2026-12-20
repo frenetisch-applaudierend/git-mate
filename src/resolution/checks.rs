@@ -6,6 +6,7 @@
 use crate::git::{git_output, is_ancestor};
 use crate::llm::Operation;
 
+use super::classify::{Commit, CommitStatus};
 use super::state::{ResolvedBy, State};
 
 /// One reason, with a code for `--json` callers.
@@ -45,6 +46,8 @@ pub struct Review {
     pub warnings: Vec<Finding>,
     /// What the agent wrote, if anything.
     pub summary: Option<String>,
+    /// What became of each commit.
+    pub commits: Vec<Commit>,
 }
 
 impl Review {
@@ -64,6 +67,7 @@ pub fn review(state: &State) -> Result<Review, String> {
         failures: Vec::new(),
         warnings: Vec::new(),
         summary,
+        commits: Vec::new(),
     };
     let worktree = super::workspace::utf8(&paths.worktree)?;
     if !paths.worktree.exists() {
@@ -105,18 +109,28 @@ pub fn review(state: &State) -> Result<Review, String> {
                 ));
             }
         }
-        Operation::Rebase => {
-            let dropped = dropped_commits(state, &head)?;
-            if !dropped.is_empty() {
-                review.warnings.push(Finding {
-                    commits: dropped,
-                    ..Finding::new(
-                        "dropped",
-                        "commits of the branch are missing from the result, and their changes are not in the base",
-                    )
-                });
-            }
-        }
+        Operation::Rebase => {}
+    }
+    review.commits = super::classify::classify(state, &head)?;
+    let dropped: Vec<DroppedCommit> = review
+        .commits
+        .iter()
+        .filter(|c| c.status == CommitStatus::Dropped)
+        .filter_map(|c| {
+            Some(DroppedCommit {
+                original: c.original.clone()?,
+                subject: c.subject.clone(),
+            })
+        })
+        .collect();
+    if !dropped.is_empty() {
+        review.warnings.push(Finding {
+            commits: dropped,
+            ..Finding::new(
+                "dropped",
+                "commits of the branch are missing from the result, and their changes are not in the base",
+            )
+        });
     }
 
     if !state.refs_changed.is_empty() {
@@ -154,35 +168,4 @@ pub fn review(state: &State) -> Result<Review, String> {
 fn first_parent_chain_contains(head: &str, commit: &str) -> Result<bool, String> {
     let chain = git_output(&["rev-list", "--first-parent", head])?;
     Ok(chain.lines().any(|c| c == commit))
-}
-
-/// The branch's original commits that are in the result neither as the
-/// same patch nor under the same subject (a commit whose conflict was
-/// resolved changes its patch), and whose patch is not in the base either:
-/// rebase drops those on its own.
-fn dropped_commits(state: &State, head: &str) -> Result<Vec<DroppedCommit>, String> {
-    // `-` marks a commit whose patch HEAD has, the base's commits included.
-    let cherry = git_output(&["cherry", head, &state.old_tip, &state.base.boundary])?;
-    let candidates: Vec<&str> = cherry
-        .lines()
-        .filter_map(|line| line.strip_prefix("+ "))
-        .collect();
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let range = format!("{}..{head}", state.base.tip);
-    let subjects = git_output(&["log", "--format=%s", &range])?;
-    let subjects: Vec<&str> = subjects.lines().collect();
-    let mut dropped = Vec::new();
-    for sha in candidates {
-        let subject = git_output(&["log", "-1", "--format=%s", sha])?;
-        let subject = subject.trim();
-        if !subjects.contains(&subject) {
-            dropped.push(DroppedCommit {
-                original: sha.to_string(),
-                subject: subject.to_string(),
-            });
-        }
-    }
-    Ok(dropped)
 }

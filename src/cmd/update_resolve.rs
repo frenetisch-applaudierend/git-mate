@@ -59,8 +59,8 @@ pub fn waiting_for(
 pub fn hint(branch: &str, status: crate::resolution::Status) -> Option<String> {
     use crate::resolution::Status;
     match status {
-        Status::Pending => Some(format!("git mate resolve accept {branch}")),
-        Status::Failed | Status::Orphaned => Some(format!("git mate resolve reject {branch}")),
+        Status::Pending | Status::Failed => Some(format!("git mate resolve show {branch}")),
+        Status::Orphaned => Some(format!("git mate resolve reject {branch}")),
         Status::Running => None,
     }
 }

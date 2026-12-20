@@ -328,8 +328,9 @@ pub fn assert_json_error(stdout: &[u8], needles: &[&str]) {
 /// separated by spaces) changes what it does:
 /// `leave` (exit at once, the operation still in progress), `skip`
 /// (`git rebase --skip` the conflicting commits), `add-commit`,
-/// `move-branch=<name>`, `push=<remote branch>`, `fetch`, `no-summary`,
-/// `exit=<code>`.
+/// `amend` (append to `clean.txt` in the last commit), `reword` (change
+/// the last commit's message), `move-branch=<name>`, `push=<remote branch>`,
+/// `fetch`, `no-summary`, `exit=<code>`.
 pub const FAKE_AGENT: &str = r#"#!/bin/sh
 set -e
 cat > /dev/null
@@ -351,6 +352,8 @@ while rebasing || merging; do
     git commit -q --no-edit
   fi
 done
+if has amend; then echo amended >> clean.txt; git commit -q -a --amend --no-edit; fi
+if has reword; then git commit -q --amend -m "Reworded by agent"; fi
 if has add-commit; then echo agent > agent.txt; git add agent.txt; git commit -q -m "Fix by agent"; fi
 b=$(value move-branch); if [ -n "$b" ]; then git branch -f "$b" HEAD; fi
 p=$(value push); if [ -n "$p" ]; then git push -q origin "HEAD:refs/heads/$p"; fi

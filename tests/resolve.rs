@@ -150,7 +150,7 @@ fn resolve_keeps_the_result_for_review_and_the_branch_unchanged() {
     assert_eq!(resolution["warnings"], serde_json::json!([]));
     assert_eq!(resolution["failures"], serde_json::json!([]));
     assert_eq!(resolution["summary"], "Kept the branch's side of file.txt.");
-    assert_eq!(feature["hint"], "git mate resolve accept feature");
+    assert_eq!(feature["hint"], "git mate resolve show feature");
     assert_eq!(tip(dir, "feature"), before);
     assert_eq!(
         std::fs::read_to_string(dir.join("file.txt")).unwrap(),
@@ -255,6 +255,10 @@ fn merge_strategy_end_to_end() {
     let feature = repo.update("", &["--merge"]);
     assert_eq!(feature["resolution"]["status"], "pending", "{feature}");
     assert_eq!(feature["resolution"]["strategy"], "merge");
+    let commits = &feature["resolution"]["commits"];
+    assert_eq!(statuses(&feature["resolution"]), ["resolved"], "{commits}");
+    assert!(commits[0].get("original").is_none());
+    assert_eq!(commits[0]["files"], serde_json::json!(["file.txt"]));
 
     mate_json(dir, "", &["resolve", "accept", "feature"]);
 
@@ -455,7 +459,7 @@ fn unfinished_operation_is_a_hard_failure_that_refuses_accept() {
         .map(|f| f["code"].as_str().unwrap())
         .collect();
     assert!(codes.contains(&"operation-in-progress"), "{codes:?}");
-    assert_eq!(feature["hint"], "git mate resolve reject feature");
+    assert_eq!(feature["hint"], "git mate resolve show feature");
 
     let data = mate_error(dir, &["resolve", "accept", "feature"], "resolution_failed");
     assert!(!data["failures"].as_array().unwrap().is_empty());
@@ -532,6 +536,8 @@ fn skipped_commit_is_reported_as_dropped() {
         resolution["warnings"][0]["commits"][0]["original"],
         original.as_str()
     );
+    assert_eq!(statuses(resolution), ["dropped"]);
+    assert_eq!(resolution["commits"][0]["original"], original.as_str());
 }
 
 #[test]
@@ -551,6 +557,7 @@ fn commit_already_in_the_base_is_not_dropped() {
         serde_json::json!([]),
         "{feature}"
     );
+    assert_eq!(statuses(&feature["resolution"]), ["resolved", "upstream"]);
 }
 
 #[test]
@@ -570,6 +577,136 @@ fn refs_that_move_after_the_run_are_not_reported() {
         "{resolution}"
     );
     assert!(resolution.get("refsChanged").is_none());
+}
+
+// --- resolve show and open ---
+
+fn statuses(resolution: &serde_json::Value) -> Vec<String> {
+    resolution["commits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no commits: {resolution}"))
+        .iter()
+        .map(|c| c["status"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// [`Conflicting`], with a second, conflict-free commit on `feature`
+/// (adding `clean.txt`) after the conflicting one. It is large enough that
+/// appending a line keeps it recognizably the same change.
+fn conflicting_then_clean() -> Conflicting {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    let lines: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(dir.join("clean.txt"), lines).unwrap();
+    common::git(dir, &["add", "clean.txt"]);
+    common::git(dir, &["commit", "-q", "-m", "Add clean.txt"]);
+    repo
+}
+
+#[test]
+fn show_classifies_each_commit_and_adds_patches() {
+    let repo = conflicting_then_clean();
+    let dir = repo.dir();
+    let conflicting = tip(dir, "feature^");
+    let clean = tip(dir, "feature");
+
+    let feature = repo.update("add-commit", &[]);
+    assert_eq!(
+        statuses(&feature["resolution"]),
+        ["resolved", "clean", "added"]
+    );
+    assert!(feature["resolution"]["commits"][0].get("patch").is_none());
+
+    let shown = mate_json(dir, "", &["resolve", "show", "feature"]);
+    let commits = shown["commits"].as_array().unwrap();
+    assert_eq!(commits[0]["original"], conflicting.as_str());
+    assert_eq!(commits[0]["files"], serde_json::json!(["file.txt"]));
+    let patch = commits[0]["patch"].as_str().unwrap();
+    assert!(patch.contains("-<<<<<<<"), "{patch}");
+    assert!(patch.contains("+feature"), "{patch}");
+    assert_eq!(commits[1]["original"], clean.as_str());
+    assert!(commits[1].get("patch").is_none());
+    assert!(commits[2].get("original").is_none());
+    assert!(commits[2]["patch"].as_str().unwrap().contains("+agent"));
+    assert_eq!(commits[2]["rewritten"], shown["newTip"]);
+}
+
+#[test]
+fn commit_changed_without_a_conflict_is_modified() {
+    let repo = conflicting_then_clean();
+
+    let feature = repo.update("amend", &[]);
+
+    let resolution = &feature["resolution"];
+    assert_eq!(statuses(resolution), ["resolved", "modified"]);
+    assert_eq!(
+        resolution["commits"][1]["files"],
+        serde_json::json!(["clean.txt"])
+    );
+    assert_eq!(resolution["warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn commit_changed_and_reworded_is_still_paired() {
+    let repo = conflicting_then_clean();
+    let clean = tip(repo.dir(), "feature");
+
+    let feature = repo.update("amend reword", &[]);
+
+    let resolution = &feature["resolution"];
+    assert_eq!(
+        statuses(resolution),
+        ["resolved", "modified"],
+        "{resolution}"
+    );
+    assert_eq!(resolution["commits"][1]["original"], clean.as_str());
+    assert_eq!(resolution["commits"][1]["subject"], "Reworded by agent");
+}
+
+#[test]
+fn reworded_commit_is_paired_by_its_patch() {
+    let repo = conflicting_then_clean();
+    let clean = tip(repo.dir(), "feature");
+
+    let feature = repo.update("reword", &[]);
+
+    let resolution = &feature["resolution"];
+    assert_eq!(statuses(resolution), ["resolved", "clean"], "{resolution}");
+    assert_eq!(resolution["commits"][1]["original"], clean.as_str());
+}
+
+#[test]
+fn open_moves_the_shell_into_the_hidden_worktree() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    repo.update("", &[]);
+    let proto = tempfile::NamedTempFile::new().unwrap();
+
+    let output = common::git_mate()
+        .args(["--json", "resolve", "open", "feature"])
+        .current_dir(dir)
+        .env("GIT_MATE_PROTO", proto.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let json = common::parse_single_json(&output);
+    let worktree = hidden_worktree(dir, "feature");
+    assert_eq!(json["data"]["cd"], worktree.to_str().unwrap());
+    let messages = std::fs::read_to_string(proto.path()).unwrap();
+    assert_eq!(messages.trim(), format!("CD:{}", worktree.display()));
+}
+
+#[test]
+fn show_without_a_resolution_fails() {
+    let repo = Conflicting::new();
+    mate_error(
+        repo.dir(),
+        &["resolve", "show", "feature"],
+        "no_pending_resolution",
+    );
 }
 
 /// `feature` conflicts with `main`, which is pushed to a remote.

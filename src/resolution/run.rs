@@ -9,6 +9,7 @@ use crate::git::git_output;
 use crate::llm::Operation;
 
 use super::checks::Finding;
+use super::classify::Commit;
 use super::state::{BaseSnapshot, Paths, RefChange, ResolvedBy, State, StoredStatus};
 use super::workspace::{self, Started};
 
@@ -54,6 +55,8 @@ pub struct Report {
     pub new_tip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What became of each commit; empty while the agent runs.
+    pub commits: Vec<Commit>,
     pub warnings: Vec<Finding>,
     pub failures: Vec<Finding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -70,9 +73,9 @@ pub fn report(state: &State) -> Result<Report, String> {
         Some(super::checks::review(state)?)
     };
     let paths = state.paths()?;
-    let (head, summary, warnings, failures) = match review {
-        Some(r) => (r.head, r.summary, r.warnings, r.failures),
-        None => (None, None, Vec::new(), Vec::new()),
+    let (head, summary, commits, warnings, failures) = match review {
+        Some(r) => (r.head, r.summary, r.commits, r.warnings, r.failures),
+        None => (None, None, Vec::new(), Vec::new(), Vec::new()),
     };
     Ok(Report {
         branch: state.branch.clone(),
@@ -86,6 +89,7 @@ pub fn report(state: &State) -> Result<Report, String> {
         old_tip: state.old_tip.clone(),
         new_tip: head,
         summary,
+        commits,
         warnings,
         failures,
         refs_changed: state.refs_changed.clone(),
