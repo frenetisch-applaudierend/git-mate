@@ -356,6 +356,37 @@ fn accept_after_the_branch_moved_changes_nothing() {
 }
 
 #[test]
+fn accept_while_the_branch_is_being_rebased_changes_nothing() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    repo.update("", &[]);
+    let before = tip(dir, "feature");
+    // A rebase by hand, which stops at the same conflict: finishing or
+    // aborting it later would overwrite an accepted result.
+    let status = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+
+    let data = mate_error(
+        dir,
+        &["resolve", "accept", "feature"],
+        "operation_in_progress",
+    );
+
+    assert_eq!(data["operation"], "rebase", "{data}");
+    assert_eq!(tip(dir, "feature"), before);
+    assert!(hidden_worktree(dir, "feature").is_dir());
+
+    common::git(dir, &["rebase", "--abort"]);
+    let accepted = mate_json(dir, "", &["resolve", "accept", "feature"]);
+    assert_eq!(accepted["branch"], "feature");
+    assert_ne!(tip(dir, "feature"), before);
+}
+
+#[test]
 fn reject_removes_the_worktree_and_leaves_the_branch() {
     let repo = Conflicting::new();
     let dir = repo.dir();

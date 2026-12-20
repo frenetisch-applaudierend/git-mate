@@ -119,8 +119,10 @@ pub fn resolve(req: &Request) -> Result<Outcome, String> {
 
     // Written before anything else, so that whatever happens from here on,
     // the hidden worktree belongs to a resolution that can be rejected.
-    if let Err(e) =
-        workspace::create(&paths, req.old_tip, req.config_from).and_then(|()| state.save())
+    if let Err(e) = std::fs::create_dir_all(&paths.dir)
+        .map_err(|e| format!("failed to create {}: {e}", paths.dir.display()))
+        .and_then(|()| state.save())
+        .and_then(|()| workspace::create(&paths, req.old_tip, req.config_from))
     {
         let _ = workspace::remove(&paths);
         return Ok(Outcome::NotStarted(e));
