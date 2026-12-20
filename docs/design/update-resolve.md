@@ -7,8 +7,8 @@ once README, `--help` and `skill/SKILL.md` describe the feature.
 
 ## Summary
 
-When `update` hits a conflict, `--resolve` hands it to a coding agent (claude, copilot,
-opencode, or a custom command) running as a subprocess in a hidden worktree. git-mate starts
+When `update` hits a conflict, `--resolve` hands it to a coding agent (claude, or a
+custom command) running as a subprocess in a hidden worktree. git-mate starts
 the rebase or merge there; the agent finishes it with full freedom (resolve, amend, add
 commits, run the project's checks), except pushing. The result is saved as a **pending
 resolution** that a human (or calling agent) reviews and accepts with `git mate resolve`.
@@ -16,7 +16,9 @@ resolution** that a human (or calling agent) reviews and accepts with `git mate 
 
 ## Decisions
 
-- **Providers** are agent CLIs run as subprocesses. No HTTP, no API keys.
+- **Providers** are agent CLIs run as subprocesses. No HTTP, no API keys. Only claude for
+  now (plus `custom`); the `Provider` enum stays so other CLIs (copilot, opencode) can be
+  added later.
 - **No push**: forbidden in the prompt and, where the provider allows it, by its tool
   restrictions. No git config tricks.
 - **No verify command.** The agent runs the checks it knows (from AGENTS.md, CLAUDE.md, …)
@@ -41,7 +43,7 @@ resolution** that a human (or calling agent) reviews and accepts with `git mate 
 
 | Setting | Values | Flag |
 |---|---|---|
-| `mate.llm.provider` | `claude`, `copilot`, `opencode`, `custom` | — |
+| `mate.llm.provider` | `claude`, `custom` | — |
 | `mate.llm.command` | command line, for `custom` | — |
 | `mate.llm.model` | optional, passed through | — |
 | `mate.update.resolve` | `false` (default), `review`, `auto` | `--resolve[=review\|auto]`, `--no-resolve` |
@@ -266,18 +268,23 @@ is alive). Commit `status` is one of `clean`, `resolved`, `modified`, `added`, `
 
 ## Providers
 
-`llm::Provider::agent(prompt, cwd) -> Result<AgentRun>` (exit code, duration, log path).
-Prompt passed as an argument. Flags to confirm against each CLI's current docs in PR 1:
+`llm::Config::read()` reads `mate.llm.*`; `Config::invocation(prompt, summary_file)` builds
+the command line, `Invocation::spawn(cwd, log_path)` starts it and returns a
+`RunningAgent` (pid; kills the agent on drop), `RunningAgent::wait()` gives an `AgentRun`
+(exit code, duration, log path). Done in PR 1:
 
-| Provider | Invocation (to verify) | Push restriction |
+| Provider | Invocation | Push restriction |
 |---|---|---|
-| claude | `claude -p <prompt> --allowedTools … --disallowedTools "Bash(git push:*)"` (+ `--model`) | deny rule |
-| copilot | `copilot -p <prompt> --allow-all-tools --deny-tool "shell(git push)"` | deny rule |
-| opencode | `opencode run <prompt>` (+ `--model`); permissions via its config | prompt only, unless a per-run permission option exists |
-| custom | `sh -c "$mate.llm.command"`, prompt on stdin and in `GIT_MATE_PROMPT` | prompt only |
+| claude | `claude -p <prompt> [--model m] --allowedTools Bash,Read,Edit,Write,Glob,Grep --disallowedTools "Bash(git push:*)"` (tool lists last: they are variadic) | deny rule |
+| custom | `sh -c "$mate.llm.command"`, prompt on stdin and in `GIT_MATE_PROMPT`, model in `GIT_MATE_MODEL` | prompt only |
 
 The agent gets `GIT_MATE_SUMMARY_FILE` in its environment as well as the path in the prompt.
-stdin is closed for real providers so a CLI that wants to ask something fails fast.
+stdin is empty for real providers so a CLI that wants to ask something fails fast.
+
+Deferred: copilot (`copilot -p <prompt> --allow-all-tools --deny-tool=shell(git push)`,
+deny wins over allow) and opencode (`opencode run [--model provider/model] <prompt>`; no
+documented per-run permission option, so prompt only). Both checked against their docs in
+Dec 2026; adding one is a `Provider` variant, its invocation and an entry in `KNOWN_CLIS`.
 
 ### Prompt (outline, `llm/prompt.rs`)
 
@@ -336,10 +343,9 @@ src/cmd/resolve_report.rs human output and interactive review
 
 ## Pull requests
 
-1. **`feat(llm)`: provider layer.** `llm/` module, `mate.llm.*` config, provider
-   invocations verified against current CLI docs, custom command. Unit tests for
-   argument construction and config parsing. Not wired to any command yet (could be
-   `refactor`/`chore` if no user-facing change; pick when merging).
+1. **`feat(llm)`: provider layer.** `llm/` module, `mate.llm.*` config, claude and
+   custom invocations, prompt. Unit tests for argument construction, config parsing and
+   running a custom agent. Not wired to any command yet. *Done on `feat/llm-provider`.*
 2. **`feat(update)`: `--resolve` with pending state and `git mate resolve accept|reject`.**
    `resolution/{state,workspace,run,checks,accept}`, `update_resolve`, `--resolve`/
    `mate.update.resolve` (`review` only), stacked-children skipping, hidden worktrees
