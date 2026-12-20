@@ -23,8 +23,15 @@ that did), modified (it didn't conflict, but was changed anyway), added (new), d
 what git makes of the original, conflict markers included, to the result.
 
 The subcommands take the branch, which defaults to the resolution whose hidden worktree
-contains the current directory (for show and open, also to the only resolution); run from there, accept and reject move the shell to the
-branch's worktree (or the main worktree) first.
+contains the current directory (for show and open, also to the only resolution). Run
+from there, accept and reject move the shell to the branch's worktree (or the main
+worktree) first.
+
+To change the result before accepting it, `open` it, edit and commit: whatever is in the
+hidden worktree when you accept is what lands. accept checks it again first, and refuses
+if the branch moved since the agent started. It then updates the worktree the branch is
+checked out in, keeping its uncommitted changes. The branches stacked on it are updated
+by the next `git mate update`.
 
 A resolution is `running` while the agent works, `pending` when it can be accepted,
 `failed` when it can't as it is (e.g. the rebase is still in progress), and `orphaned`

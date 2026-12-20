@@ -28,6 +28,8 @@ stays on one branch: status, diff, log, add, commit, stash, push of the current 
     be asked. Nothing changed. Ask the user, then retry with one of `data.retryWith`.
   - `stash_reapply_failed`: the command succeeded, but the carried-over changes are still
     in the stash. Tell the user.
+  - `resolution_pending`: the branch has a conflict resolution waiting for review (see
+    `resolve` below). Tell the user. Don't reject it to get it out of the way.
 - **git-mate never prompts you.** With `--json` (or without a terminal) every question is
   answered by flags or left undecided and reported. Choose flags deliberately.
 - **Directory changes don't reach your shell.** The user's shell integration moves *them*
@@ -55,6 +57,7 @@ stays on one branch: status, diff, log, add, commit, stash, push of the current 
 | bring all local branches up to date with the remote | `git mate sync --json` |
 | rebase a branch (or a stack) onto the branch it is based on | `git mate update --json` |
 | drop a branch they are done with | `git mate finish [<branch>] --json` |
+| review, accept or reject a conflict resolution an agent made | `git mate resolve show [<branch>] --json`, then `accept` / `reject` |
 
 ## Commands
 
@@ -159,9 +162,24 @@ they are stacked on; detected from the commit graph). Conflict-free or not at al
   the user asked for a force-push. Ask the user: `--push=force` force-pushes
   them, `--push=ff` pushes the rest and leaves them, `--no-push` pushes nothing.
 - Result: `data` lists one entry per branch: `branch`, `action` (`rebased`, `merged`,
-  `up-to-date`, `skipped`, `failed`), `base`, `reason`/`hint` when skipped or failed,
-  `stashKept: true` when uncommitted changes could not be reapplied and remain in the
-  stash (tell the user).
+  `up-to-date`, `skipped`, `failed`, `resolved`), `base`, `reason`/`hint` when skipped or
+  failed, `stashKept: true` when uncommitted changes could not be reapplied and remain in
+  the stash (tell the user).
+- Conflicts: a branch whose rebase or merge would conflict is `skipped` (`reason` says so)
+  and left as it was. `hint` is the git command that does it by hand. **Prefer resolving
+  conflicts yourself**, when the user asked you to: run that command in the branch's
+  worktree, resolve the conflicts, run the project's checks, and continue the rebase or
+  merge. You know the task and can ask the user; another agent doesn't. So don't pass
+  `--resolve`, which hands conflicts to a separate coding agent, unless the user asks for
+  it.
+- The user may have set `mate.update.resolve` (`review` or `auto`). Then update hands
+  conflicts to that agent itself (`--no-resolve` turns it off for one run: use it when you
+  are going to resolve them yourself). Such a branch comes back as `action: "resolved"`,
+  with `data.branches[].resolution` (see `resolve`), and the branch itself is unchanged
+  until the result is accepted. `resolution.accepted: "auto"` means `--resolve=auto`
+  already accepted it (`action` is then `rebased` or `merged`). Branches stacked on a
+  pending one are skipped until it is accepted. `llm_not_configured`: `--resolve` was
+  asked for but no agent is set up. Tell the user.
 
 ### `finish [<branch>]`
 
@@ -180,3 +198,33 @@ worktree to the default branch, then deletes the local branch.
   `data.finished`; the command still succeeds, so report what was skipped.
 - `--dry-run` runs the checks and reports the same result without changing anything
   (`data.dryRun: true`); use it to show the user what `--all` would do before doing it.
+
+### `resolve [show | open | accept | reject] [<branch>]`
+
+Reviews the conflict resolutions that `update --resolve` left pending. The agent worked
+in a hidden worktree (`resolution.worktree`, under `.git/mate/resolve/`); the branch
+itself is unchanged until the resolution is accepted.
+
+- `git mate resolve --json` lists them (`data.resolutions`, each with `branch` and
+  `status`: `pending` can be accepted, `failed` can't as it is, `running` means the agent
+  is still at work, `orphaned` means it runs on without git-mate).
+- `show <branch> --json` is what to review:
+  - `summary`: what the agent says it did
+  - `warnings` and `failures`: each `code` and `message`
+  - `commits`: each with `status` (`clean`, `resolved`, `modified`, `added`, `dropped`,
+    `upstream`) and `patch`. For `resolved` and `modified` commits, `patch` is the diff from
+    what git makes of the original commit to the result, so it shows exactly what the
+    agent decided.
+  - Check every `resolved`, `modified`, `added` and `dropped` commit. Then tell the user what
+    you found.
+- **Accepting is the user's call.** Only run `accept <branch>` when the user agreed (or
+  asked you to review and accept if it is fine). It moves the branch and updates the
+  worktree the branch is checked out in. It refuses with `branch_moved` (the branch moved
+  since; nothing changed), `resolution_failed` (`data.failures`) or `resolution_running`.
+  Report those; don't work around them. After an accept, `data.skippedChildren` lists the
+  stacked branches to update next (`git mate update <branch> --json`).
+- To fix the result before accepting, edit and commit in `resolution.worktree` (`open`
+  only prints that path as `data.cd` for you). Don't push from there, and don't remove
+  that worktree with git.
+- `reject <branch>` throws the result away, leaving the branch as it was. Only on the
+  user's request, or for an `orphaned` one the user wants gone.

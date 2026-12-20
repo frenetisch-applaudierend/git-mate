@@ -52,8 +52,9 @@ starts the rebase or merge in a hidden worktree under .git/mate/resolve/ and the
 finishes it there; it may amend or add commits and run the project's checks, but not
 push. The branch itself is left as it was: the result waits for review with
 `git mate resolve`, which accepts or rejects it; on a terminal, update shows each result's
-commit table and asks right away ([a]ccept [d]iff [o]pen [l]ater [r]eject). Until then, update and sync leave the
-branch and the branches stacked on it alone, and finish refuses it.
+commit table and asks right away ([a]ccept [d]iff [o]pen [l]ater [r]eject). Until then,
+update and sync leave the branch and the branches stacked on it alone, and finish refuses
+it. With --dry-run, no agent runs.
 
 With --resolve=auto, update accepts the result itself, and goes on with the branches
 stacked on it, unless something came up: a commit went missing that the base doesn't

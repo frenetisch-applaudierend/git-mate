@@ -165,7 +165,8 @@ It only reads local state and never fetches, so ahead/behind counts are as of th
 run `git mate sync` to refresh them.
 
 With `--json`, it prints `branches` (`branch`, `current`, `default`, `worktree`, `path`,
-`dirty`, `operation` when checked out, and `upstream` with `name`, `state`, `ahead`,
+`dirty`, `operation` when checked out, `resolution` (the status of a conflict resolution
+waiting for review, see `git mate resolve`), and `upstream` with `name`, `state`, `ahead`,
 `behind`, or `null` without an upstream) and `detached` (worktrees with a detached HEAD).
 
 To run it as `git overview`, add a git alias:
@@ -252,13 +253,46 @@ meanwhile.
 `git mate sync` first, so they match the remote (with `--json`, sync's result is included
 as `sync`).
 
+**Resolving conflicts with a coding agent.** `--resolve` hands a branch whose rebase or
+merge would conflict to a coding agent, set with `mate.llm.provider`: `claude` (Claude
+Code), or `custom` with a command line in `mate.llm.command`. git-mate starts the rebase or
+merge in a hidden worktree under `.git/mate/resolve/<branch>/worktree` and the agent
+finishes it there. It may amend or add commits and run the project's checks, but it may
+not push. Your branch and your worktrees are left alone: the result is a **pending
+resolution**, which you review and then accept or reject with `git mate resolve`. On a
+terminal, `update` shows each result right away and asks what to do with it. Until then,
+`update` and `sync` skip the branch and the branches stacked on it, and `finish` refuses it.
+
+With `--resolve=auto`, `update` accepts the result itself and goes on with the branches
+stacked on it, unless something came up: a commit went missing that the base doesn't
+already have, the agent failed or wrote no summary, or a branch, tag, the stash or a remote
+branch moved while the agent ran. Then the result stays pending, as with `--resolve`. git
+can't tell who moved a ref, so any branch activity during the run, yours included, keeps
+it pending. `--dry-run` runs no agent.
+
+`mate.llm.model` is passed on to the agent (`--model` for claude). A `custom` command runs
+with `sh -c` in the hidden worktree. It gets the prompt on stdin and in `GIT_MATE_PROMPT`,
+the model in `GIT_MATE_MODEL`, and the file to write its summary to in
+`GIT_MATE_SUMMARY_FILE`.
+
+```bash
+git config mate.llm.provider claude    # the agent to use
+git mate update --resolve              # resolve conflicts, for review
+git mate update --all --resolve=auto   # accept them unless something came up
+git config mate.update.resolve review  # always resolve conflicts, for review
+```
+
 With `--json`, it prints a single JSON document with one entry per branch: `branch`,
-`action` (`rebased`, `merged`, `up-to-date`, `skipped` or `failed`), `base`, `baseSource`
+`action` (`rebased`, `merged`, `up-to-date`, `skipped`, `failed`, or with `--resolve`,
+`resolved` and with `--dry-run`, `would-resolve`), `base`, `baseSource`
 (`default`, `stacked`, `mergedParent` or `onto`), `mergedParent` (the merged parent whose
 commits were dropped), `strategy`, `behind`, `stashKept` (`true` when uncommitted changes
 could not be reapplied and were left in the stash), `parentBehind`, `reason` / `hint` when
 skipped or failed, and with `--push`, `push` (`pushed`, `forced`, `up-to-date`,
 `needs-force-push`, `declined`, `no-remote`, `skipped` or `failed`) and `pushReason`.
+With `--resolve`, a branch the agent worked on also has `resolution`, the same object
+`git mate resolve show --json` prints (without patches); it has `accepted: "auto"` when
+`--resolve=auto` accepted it, and the branch's `action` is then `rebased` or `merged`.
 
 ```bash
 git mate update                     # rebase the current branch onto its base
@@ -272,6 +306,60 @@ git mate update --push              # push afterwards, asking before a force-pus
 git mate update --sync --push=ff    # sync first, push afterwards (no force-push)
 git config mate.update.strategy merge  # merge by default
 git config mate.update.sync true       # always sync first
+```
+
+### `git mate resolve`
+
+Reviews the conflict resolutions that `git mate update --resolve` left pending.
+
+| Command | Does |
+|---|---|
+| `git mate resolve` | Lists the resolutions; on a terminal, with exactly one pending, opens its review |
+| `git mate resolve show [<branch>]` | Shows the commit table, what the agent said, and any warnings |
+| `git mate resolve open [<branch>]` | Moves the shell into the hidden worktree, to look at the result or fix it |
+| `git mate resolve accept [<branch>]` | Moves the branch to the result and removes the hidden worktree |
+| `git mate resolve reject [<branch>]` | Removes the hidden worktree and leaves the branch as it was |
+
+The review shows the commit table and what the agent said, then asks
+`[a]ccept [d]iff [o]pen [l]ater [r]eject`. The commit table puts each commit of the result
+next to the one it was made from:
+
+- `clean`: what git makes of it on the new base
+- `resolved`: it conflicted (the table lists the files that did)
+- `modified`: it didn't conflict, but was changed anyway
+- `added`: a new commit
+- `dropped`: missing, and not in the base
+- `upstream`: missing because the base already has it
+
+`<branch>` defaults to the resolution whose hidden worktree you are in. For `show` and
+`open`, it also defaults to the only resolution there is. To change the result before
+accepting it, `open` it, edit, and commit (or amend). Whatever is in the hidden worktree
+when you accept it is what lands. `accept` checks the result again first. It refuses with
+`branch_moved` if the branch moved since the agent started, and with `resolution_failed`
+if the result is broken (e.g. the rebase is still in progress). It then updates the
+worktree the branch is checked out in, keeping its uncommitted changes.
+
+A resolution is `running` while the agent works, `pending` when it can be accepted,
+`failed` when it can't be accepted as it is, and `orphaned` when git-mate was interrupted
+but the agent is still running (`reject` stops it).
+
+With `--json`, the list prints `resolutions`. `show` prints one resolution:
+- `branch`, `status`, `strategy`, `base`, `worktree`, `provider`
+- `resolvedBy` (the provider, or `git` when the rebase or merge went through without conflicts in the hidden worktree)
+- `durationMs`, `oldTip`, `newTip`, `summary`
+- `commits` (each with `original`, `rewritten`, `subject`, `status`, `files` and `patch`: for resolved and modified commits, the diff from what git makes of the original, conflict markers included, to the result)
+- `warnings` and `failures` (each `code` and `message`)
+- `refsChanged`
+
+`accept` prints `branch`, `oldTip`, `newTip`, `stashKept`, and `skippedChildren` (the
+stacked branches to update now). `open` prints `cd`, the hidden worktree's path.
+
+```bash
+git mate resolve                    # list, or review the only pending one
+git mate resolve show feature/a     # look at it
+git mate resolve open feature/a     # cd into the hidden worktree
+git mate resolve accept feature/a   # take it
+git mate update --all               # then update the branches stacked on it
 ```
 
 ## JSON output
@@ -301,6 +389,14 @@ On failure, `error.code` tells what went wrong, and `data` (when present) gives 
 | `default_branch` | Not possible with the default branch (`finish` it, or put it in a linked worktree) | `branch` |
 | `decision_required` | A setting (or flag) is `ask`, but there is nobody to ask (`--json`, or no terminal); nothing was changed | `setting`, `retryWith` (flags that decide); for `update`, `branches` (each `branch` with the `parentBehind` it is stacked on) or `needsForcePush` (branches that would need a force-push) when known |
 | `finish_current_branch` | `checkout --finish` was asked to check out the branch it would finish | `branch` |
+| `llm_not_configured` | `update --resolve` without `mate.llm.provider` | `setting`, `available` (supported agent CLIs found on `PATH`) |
+| `resolution_pending` | `finish` won't delete a branch with a resolution that isn't accepted or rejected yet | `branch` |
+| `no_pending_resolution` | `resolve` found no resolution (for the branch named) | `branch` when named |
+| `branch_required` | `resolve` couldn't tell which resolution was meant: name the branch | `resolutions` |
+| `branch_moved` | `resolve accept`: the branch moved since the agent started; nothing changed | `branch`, `expected`, `actual` |
+| `resolution_failed` | `resolve accept`: the result can't be accepted as it is | `branch`, `failures` |
+| `resolution_running` | `resolve accept`: the agent is still running | `branch`, `status` |
+| `worktree_missing` | `resolve open`: the hidden worktree is gone; reject the resolution | `branch` |
 | `stash_reapply_failed` | `new` succeeded, but carried-over changes could not be reapplied; they are kept in the stash | the command's usual result |
 | `unsupported` | `--json` isn't supported by this command | |
 | `error` | Anything else | |
@@ -374,6 +470,10 @@ git config mate.worktreeRoot "../worktrees"
 | `mate.update.stack` | `ask` / `true` / `false` | Whether `git mate update` also updates the branches a branch is stacked on when they are behind (default: `ask`) |
 | `mate.update.push` | `false` / `ff` / `ask` / `force` | Whether and how `git mate update` pushes afterwards; `true` means `ask` (default: `false`) |
 | `mate.update.sync` | boolean | Run `git mate sync` before `git mate update` (default: `false`) |
+| `mate.update.resolve` | `false` / `review` / `auto` | Whether `git mate update` has a coding agent resolve conflicts, and whether it accepts the result itself (default: `false`) |
+| `mate.llm.provider` | `claude` / `custom` | The coding agent for `update --resolve` |
+| `mate.llm.command` | command line | The agent's command for `mate.llm.provider = custom` |
+| `mate.llm.model` | model name | Passed on to the agent (optional) |
 | `mate.shellIntegration` | `false` / `true` / `force` | Control the `git()` shell wrapper (default: `false`) |
 
 Wherever a setting takes `ask`, git-mate asks on the terminal when the question comes up. Without
