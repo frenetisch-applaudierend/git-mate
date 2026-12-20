@@ -367,6 +367,18 @@ src/cmd/resolve_report.rs human output and interactive review
    - The agent gets `GIT_EDITOR=true`, so `rebase --continue` never waits for an editor.
 3. **`feat(resolve)`: review.** `classify`, `resolve show [--json]` with patches,
    `resolve open`, interactive review prompt in `update` and bare `resolve`.
+   *Done on `feat/resolve-review`*, with these differences from the plan above:
+   - A failed resolution is hinted to `resolve show` too, and its prompt leaves out
+     accept; only an orphaned one is hinted to `resolve reject`.
+   - `show` and `open` fall back to the only resolution outside a hidden worktree;
+     `accept` and `reject` still need the branch named.
+   - `open` fails with a new error code, `worktree_missing`, when the hidden worktree
+     is gone.
+   - `update` does not repeat the agent's summary in its prompt, since its report has
+     just printed it.
+   - `range-diff` keeps git's default matching threshold, so a small commit the agent
+     both rewords and changes a lot shows as added plus dropped, with a warning, rather
+     than risk matching unrelated commits and hiding a dropped one.
 4. **`feat(update)`: `--resolve=auto`.** Auto-accept on no warnings; stacks continue in
    the same run.
 5. **`docs`:** README, `--help` long text for `update` and `resolve`, `skill/SKILL.md`
