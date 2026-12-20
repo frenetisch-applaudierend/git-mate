@@ -381,6 +381,13 @@ src/cmd/resolve_report.rs human output and interactive review
      than risk matching unrelated commits and hiding a dropped one.
 4. **`feat(update)`: `--resolve=auto`.** Auto-accept on no warnings; stacks continue in
    the same run.
+   *Done on `feat/resolve-auto`*, with these differences from the plan above:
+   - `--dry-run --resolve=auto` can't know whether the result would be accepted, so it
+     reports the branches stacked on a `would-resolve` branch as if it were (e.g.
+     `rebased`), not as waiting for review.
+   - If accepting fails (e.g. the branch moved during the run), the resolution stays
+     pending, as with `review`, and the outcome's `reason` says
+     `could not accept it on its own: …`. The human report doesn't show that reason.
 5. **`docs`:** README, `--help` long text for `update` and `resolve`, `skill/SKILL.md`
    (agents: prefer resolving conflicts yourself; how to review/accept a pending one). Delete
    this plan (`docs/design/update-resolve.md`).
