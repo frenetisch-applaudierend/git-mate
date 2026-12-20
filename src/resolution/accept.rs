@@ -76,7 +76,21 @@ pub fn accept(branch: &str) -> Result<Accepted, CommandError> {
 
     let paths = state.paths()?;
     let worktrees = crate::git::list_worktrees()?;
-    let checked_out = crate::git::worktree_for_branch(branch, &worktrees).map(|wt| wt.path.clone());
+    // Also the worktree the branch is being rebased in: finishing or
+    // aborting that rebase would overwrite what is accepted here.
+    let checked_out = crate::git::worktree_of_branch(branch, &worktrees).map(|wt| wt.path.clone());
+    if let Some(path) = &checked_out
+        && let Some(operation) = crate::git::operation_in_progress(super::workspace::utf8(path)?)
+    {
+        return Err(CommandError::with_data(
+            format!(
+                "a {operation} is in progress in {}; finish or abort it, then accept",
+                crate::output::display_path(path)
+            ),
+            "operation_in_progress",
+            serde_json::json!({ "path": path, "operation": operation, "retryWith": [] }),
+        ));
+    }
     let cd = leave_hidden_worktree(&paths, checked_out.as_deref(), &worktrees)?;
 
     let mut stashed = false;
@@ -240,6 +254,9 @@ fn stop_agent(state: &State) -> Result<(), String> {
     };
     let alive = || super::state::process_started_at(pid).as_deref() == Some(started);
     let signal = |sig: &str| {
+        // Its children first (e.g. what `sh -c` runs for a custom agent):
+        // once it is gone, they can't be found by their parent any more.
+        crate::llm::signal_children(pid, sig.trim_start_matches('-'));
         let _ = std::process::Command::new("kill")
             .args([sig, &pid.to_string()])
             .status();

@@ -289,9 +289,14 @@ pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
     progress.update(&format!("Syncing {} branches…", branches.len()));
     for tip in &branches {
         let branch = &tip.branch;
-        if let Some(reason) = frozen_by_resolution(branch, &tip.sha, &resolutions, &default_branch)?
+        if let Some((reason, hint)) =
+            frozen_by_resolution(branch, &tip.sha, &resolutions, &default_branch)?
         {
-            branch_outcomes.push(BranchOutcome::needs_attention(branch, &reason, &reason));
+            let mut outcome = BranchOutcome::needs_attention(branch, &reason, &reason);
+            if let Some(command) = hint {
+                outcome = outcome.with_hint(Hint::new("next", command));
+            }
+            branch_outcomes.push(outcome);
             continue;
         }
         let Some(upstream) = &tip.upstream else {
@@ -537,25 +542,30 @@ pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
 }
 
 /// Why sync must leave `branch` (at `sha`) alone: it has a resolution under
-/// review, or is stacked on a branch that has one.
+/// review, or is stacked on a branch that has one. With the command that
+/// deals with the resolution, as `update` hints it.
 fn frozen_by_resolution(
     branch: &str,
     sha: &str,
     resolutions: &[crate::resolution::State],
     default_branch: &DefaultBranch,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, Option<String>)>, String> {
     for state in resolutions {
+        let status = state.status();
         if state.branch == branch {
-            return Ok(Some(format!(
-                "its resolution is {}; review it with git mate resolve",
-                state.status().as_str()
+            return Ok(Some((
+                format!("its resolution is {}", status.as_str()),
+                super::update_resolve::hint(branch, status),
             )));
         }
         if default_branch.local.as_deref() != Some(branch)
             && sha != state.old_tip
             && crate::git::is_ancestor(&state.old_tip, sha)?
         {
-            return Ok(Some(format!("waiting for review of {}", state.branch)));
+            return Ok(Some((
+                format!("waiting for review of {}", state.branch),
+                super::update_resolve::hint(&state.branch, status),
+            )));
         }
     }
     Ok(None)
