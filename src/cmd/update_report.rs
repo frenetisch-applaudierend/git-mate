@@ -118,6 +118,14 @@ impl UpdateOutcome {
             || matches!(self.push, Some("needs-force-push" | "failed"))
     }
 
+    /// How the conflicts were resolved, if `--resolve=auto` accepted it.
+    fn auto_resolved(&self) -> String {
+        match &self.resolution {
+            Some(r) => format!(", {}", super::resolve_report::accepted_detail(r)),
+            None => String::new(),
+        }
+    }
+
     fn updated(&self) -> bool {
         matches!(self.action, "rebased" | "merged")
     }
@@ -138,8 +146,14 @@ impl UpdateOutcome {
         let would = if self.dry_run { "would be " } else { "" };
         let action = match self.action {
             "up-to-date" => format!("up to date with {base}{stacked}"),
-            "rebased" => format!("{would}rebased onto {base}{stacked}{behind}"),
-            "merged" => format!("{would}merged {base}{stacked}{behind}"),
+            "rebased" => format!(
+                "{would}rebased onto {base}{stacked}{behind}{}",
+                self.auto_resolved()
+            ),
+            "merged" => format!(
+                "{would}merged {base}{stacked}{behind}{}",
+                self.auto_resolved()
+            ),
             "resolved" => {
                 return super::resolve_report::outcome_detail(self.resolution.as_ref(), base);
             }

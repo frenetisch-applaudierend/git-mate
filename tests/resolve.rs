@@ -782,6 +782,136 @@ fn stacked_branch_waits_for_review_of_its_parent() {
     assert_eq!(accepted["skippedChildren"], serde_json::json!(["child"]));
 }
 
+// --- update --resolve=auto ---
+
+#[test]
+fn auto_accepts_and_updates_the_whole_stack() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    common::git(dir, &["branch", "child", "feature"]);
+    commit_on(dir, "child", "child.txt", "child");
+
+    let data = mate_json(dir, "", &["update", "--resolve=auto", "feature", "child"]);
+
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased", "{feature}");
+    assert!(feature.get("hint").is_none(), "{feature}");
+    let resolution = &feature["resolution"];
+    assert_eq!(resolution["status"], "accepted", "{resolution}");
+    assert_eq!(resolution["accepted"], "auto");
+    assert_eq!(resolution["newTip"], tip(dir, "feature").as_str());
+    assert_eq!(tip(dir, "feature^"), tip(dir, "main"));
+    assert_eq!(file_at(dir, "feature", "file.txt"), "feature");
+    // feature is checked out: its worktree follows.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("file.txt")).unwrap(),
+        "feature"
+    );
+    assert!(!state_dir(dir, "feature").exists());
+
+    let child = entry(&data, "child");
+    assert_eq!(child["action"], "rebased", "{child}");
+    assert_eq!(tip(dir, "child^"), tip(dir, "feature"));
+}
+
+#[test]
+fn auto_setting_accepts() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    common::git(dir, &["config", "mate.update.resolve", "auto"]);
+
+    let data = mate_json(dir, "", &["update"]);
+
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased", "{feature}");
+    assert_eq!(feature["resolution"]["accepted"], "auto");
+}
+
+#[test]
+fn auto_with_a_warning_stays_pending_and_the_stack_waits() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    common::git(dir, &["branch", "child", "feature"]);
+    commit_on(dir, "child", "child.txt", "child");
+    let before = tip(dir, "feature");
+    let child_before = tip(dir, "child");
+
+    let data = mate_json(
+        dir,
+        "exit=3",
+        &["update", "--resolve=auto", "feature", "child"],
+    );
+
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "resolved", "{feature}");
+    let resolution = &feature["resolution"];
+    assert_eq!(resolution["status"], "pending", "{resolution}");
+    assert!(resolution.get("accepted").is_none());
+    assert_eq!(warning_codes(resolution), ["agent-failed"]);
+    assert_eq!(feature["hint"], "git mate resolve show feature");
+    assert_eq!(tip(dir, "feature"), before);
+    assert!(hidden_worktree(dir, "feature").is_dir());
+
+    let child = entry(&data, "child");
+    assert_eq!(child["action"], "skipped");
+    assert_eq!(child["reason"], "waiting for review of feature");
+    assert_eq!(tip(dir, "child"), child_before);
+}
+
+#[test]
+fn auto_with_a_dropped_commit_stays_pending() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    let before = tip(dir, "feature");
+
+    let data = mate_json(dir, "skip", &["update", "--resolve=auto"]);
+    let feature = entry(&data, "feature");
+
+    assert_eq!(feature["action"], "resolved", "{feature}");
+    assert_eq!(feature["resolution"]["status"], "pending");
+    assert_eq!(tip(dir, "feature"), before);
+}
+
+#[test]
+fn auto_accepts_when_a_commit_is_already_in_the_base() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    commit_on(dir, "feature", "picked.txt", "picked");
+    let picked = tip(dir, "feature");
+    common::git(dir, &["checkout", "-q", "main"]);
+    common::git(dir, &["cherry-pick", picked.as_str()]);
+    common::git(dir, &["checkout", "-q", "feature"]);
+
+    let data = mate_json(dir, "", &["update", "--resolve=auto"]);
+    let feature = entry(&data, "feature");
+
+    assert_eq!(feature["action"], "rebased", "{feature}");
+    let resolution = &feature["resolution"];
+    assert_eq!(resolution["accepted"], "auto");
+    assert_eq!(statuses(resolution), ["resolved", "upstream"]);
+    assert_eq!(tip(dir, "feature^"), tip(dir, "main"));
+}
+
+#[test]
+fn auto_dry_run_runs_no_agent_and_previews_the_stack() {
+    let repo = Conflicting::new();
+    let dir = repo.dir();
+    common::git(dir, &["branch", "child", "feature"]);
+    commit_on(dir, "child", "child.txt", "child");
+    let before = tip(dir, "feature");
+
+    let data = mate_json(
+        dir,
+        "",
+        &["update", "--resolve=auto", "--dry-run", "feature", "child"],
+    );
+
+    assert_eq!(entry(&data, "feature")["action"], "would-resolve");
+    assert_eq!(entry(&data, "child")["action"], "rebased");
+    assert_eq!(tip(dir, "feature"), before);
+    assert!(!state_dir(dir, "feature").exists());
+}
+
 #[test]
 fn hidden_worktree_is_left_out_of_overview_and_finish_all() {
     let repo = Conflicting::new();

@@ -61,6 +61,9 @@ pub struct Report {
     pub failures: Vec<Finding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs_changed: Vec<RefChange>,
+    /// `auto`: `update --resolve=auto` accepted it (status `accepted`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<&'static str>,
 }
 
 pub fn report(state: &State) -> Result<Report, String> {
@@ -93,6 +96,7 @@ pub fn report(state: &State) -> Result<Report, String> {
         warnings,
         failures,
         refs_changed: state.refs_changed.clone(),
+        accepted: None,
     })
 }
 

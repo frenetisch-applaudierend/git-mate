@@ -9,15 +9,7 @@ pub fn outcome_detail(resolution: Option<&Report>, base: &str) -> String {
     let Some(r) = resolution else {
         return "resolved".to_string();
     };
-    let by = match r.resolved_by {
-        crate::resolution::ResolvedBy::Agent => format!("by {}", r.provider),
-        crate::resolution::ResolvedBy::Git => "by git, without conflicts".to_string(),
-    };
-    let duration = r
-        .duration_ms
-        .map(duration)
-        .map(|d| format!(" ({d})"))
-        .unwrap_or_default();
+    let (by, duration) = by_and_duration(r);
     let verb = match r.strategy {
         crate::llm::Operation::Rebase => format!("rebase onto {base}"),
         crate::llm::Operation::Merge => format!("merge of {base}"),
@@ -28,14 +20,41 @@ pub fn outcome_detail(resolution: Option<&Report>, base: &str) -> String {
     }
 }
 
-/// The lines under the branch in `update`'s report: where to look, what the
-/// agent said, and what is wrong.
+/// `conflicts resolved by claude (12s), accepted`, for a resolution
+/// `update --resolve=auto` accepted.
+pub fn accepted_detail(r: &Report) -> String {
+    let (by, duration) = by_and_duration(r);
+    match r.resolved_by {
+        crate::resolution::ResolvedBy::Agent => {
+            format!("conflicts resolved {by}{duration}, accepted")
+        }
+        crate::resolution::ResolvedBy::Git => format!("completed {by}"),
+    }
+}
+
+fn by_and_duration(r: &Report) -> (String, String) {
+    let by = match r.resolved_by {
+        crate::resolution::ResolvedBy::Agent => format!("by {}", r.provider),
+        crate::resolution::ResolvedBy::Git => "by git, without conflicts".to_string(),
+    };
+    let duration = r
+        .duration_ms
+        .map(duration)
+        .map(|d| format!(" ({d})"))
+        .unwrap_or_default();
+    (by, duration)
+}
+
+/// The lines under the branch in `update`'s report: where to look (unless
+/// it was accepted, and is gone), what the agent said, and what is wrong.
 pub fn print_outcome_lines(r: &Report) {
-    eprintln!(
-        "     {} {}",
-        style("worktree:").dim(),
-        crate::output::display_path(&r.worktree)
-    );
+    if r.accepted.is_none() {
+        eprintln!(
+            "     {} {}",
+            style("worktree:").dim(),
+            crate::output::display_path(&r.worktree)
+        );
+    }
     if let Some(summary) = &r.summary {
         const MAX_LINES: usize = 8;
         let lines: Vec<&str> = summary.lines().collect();
