@@ -260,10 +260,29 @@ impl RunningAgent {
 impl Drop for RunningAgent {
     fn drop(&mut self) {
         if let Some(child) = &mut self.child {
+            // Its children first: once it is gone, they can't be found by
+            // their parent any more.
+            signal_children(child.id(), "KILL");
             let _ = child.kill();
             let _ = child.wait();
         }
     }
+}
+
+/// Send `signal` (e.g. `TERM`) to the direct children of `pid`, such as the
+/// commands `sh -c` runs for a custom agent, which killing `pid` alone leaves
+/// running. Best effort: does nothing where `pkill` isn't available.
+pub fn signal_children(pid: u32, signal: &str) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("pkill")
+            .args([&format!("-{signal}"), "-P", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, signal);
 }
 
 /// How an agent run ended.
@@ -415,24 +434,48 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn is_alive(pid: &str) -> bool {
+        // A zombie still answers `kill -0`, so give it time to be reaped.
+        for _ in 0..50 {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            if !alive {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        true
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn dropping_a_running_agent_kills_it() {
+    fn dropping_a_running_agent_kills_it_and_its_children() {
         let dir = tempfile::tempdir().unwrap();
         let custom = Provider::Custom {
-            command: "sleep 30; touch survived".to_string(),
+            command: "sleep 30 & echo $! > child.pid; wait".to_string(),
         };
         let agent = config(custom, None)
             .invocation("", &dir.path().join("summary.txt"))
             .spawn(dir.path(), &dir.path().join("agent.log"))
             .unwrap();
         let pid = agent.pid();
+        let child_pid = dir.path().join("child.pid");
+        let mut child = String::new();
+        for _ in 0..50 {
+            child = std::fs::read_to_string(&child_pid).unwrap_or_default();
+            if child.ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let child = child.trim().to_string();
+        assert!(!child.is_empty(), "the agent didn't start its child");
         drop(agent);
-        // `kill -0` fails once the process is gone (and reaped by the drop).
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive);
+        assert!(!is_alive(&pid.to_string()));
+        assert!(!is_alive(&child), "the agent's child survived");
     }
 }
