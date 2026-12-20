@@ -162,21 +162,21 @@ they are stacked on; detected from the commit graph). Conflict-free or not at al
   the user asked for a force-push. Ask the user: `--push=force` force-pushes
   them, `--push=ff` pushes the rest and leaves them, `--no-push` pushes nothing.
 - Result: `data` lists one entry per branch: `branch`, `action` (`rebased`, `merged`,
-  `up-to-date`, `skipped`, `failed`, `resolved`), `base`, `reason`/`hint` when skipped or
+  `up-to-date`, `skipped`, `failed`, `resolved`, `would-resolve` with `--dry-run`), `base`, `reason`/`hint` when skipped or
   failed, `stashKept: true` when uncommitted changes could not be reapplied and remain in
   the stash (tell the user).
 - Conflicts: a branch whose rebase or merge would conflict is `skipped` (`reason` says so)
-  and left as it was. `hint` is the git command that does it by hand. **Prefer resolving
-  conflicts yourself**, when the user asked you to: run that command in the branch's
-  worktree, resolve the conflicts, run the project's checks, and continue the rebase or
-  merge. You know the task and can ask the user; another agent doesn't. So don't pass
-  `--resolve`, which hands conflicts to a separate coding agent, unless the user asks for
-  it.
+  and left as it was. `hint` is the git command that does it by hand. **Resolve conflicts
+  yourself by default**: run that command in the branch's worktree, resolve the conflicts,
+  run the project's checks, and continue the rebase or merge. You know the task and can
+  ask the user; another agent doesn't. Don't pass `--resolve`, which hands conflicts to a
+  separate coding agent, unless the user asks for it.
 - The user may have set `mate.update.resolve` (`review` or `auto`). Then update hands
-  conflicts to that agent itself (`--no-resolve` turns it off for one run: use it when you
-  are going to resolve them yourself). Such a branch comes back as `action: "resolved"`,
-  with `data.branches[].resolution` (see `resolve`), and the branch itself is unchanged
-  until the result is accepted. `resolution.accepted: "auto"` means `--resolve=auto`
+  conflicts to that agent itself; pass `--no-resolve` to resolve them yourself instead.
+  With `auto`, the user has chosen to have clean results accepted without asking. Such a
+  branch comes back as `action: "resolved"`, with `data.branches[].resolution` (see
+  `resolve`); check `resolution.status`, since a `failed` one is `resolved` too. The
+  branch itself is unchanged until the result is accepted. `resolution.accepted: "auto"` means `--resolve=auto`
   already accepted it (`action` is then `rebased` or `merged`). Branches stacked on a
   pending one are skipped until it is accepted. `llm_not_configured`: `--resolve` was
   asked for but no agent is set up. Tell the user.
@@ -220,7 +220,9 @@ itself is unchanged until the resolution is accepted.
 - **Accepting is the user's call.** Only run `accept <branch>` when the user agreed (or
   asked you to review and accept if it is fine). It moves the branch and updates the
   worktree the branch is checked out in. It refuses with `branch_moved` (the branch moved
-  since; nothing changed), `resolution_failed` (`data.failures`) or `resolution_running`.
+  since; nothing changed unless `data.stashKept`), `resolution_failed` (`data.failures`),
+  `resolution_running`, or `operation_in_progress` (the user is rebasing or merging the
+  branch in its worktree).
   Report those; don't work around them. After an accept, `data.skippedChildren` lists the
   stacked branches to update next (`git mate update <branch> --json`).
 - To fix the result before accepting, edit and commit in `resolution.worktree` (`open`
