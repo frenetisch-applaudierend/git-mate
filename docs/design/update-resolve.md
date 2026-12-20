@@ -21,8 +21,17 @@ resolution** that a human (or calling agent) reviews and accepts with `git mate 
   restrictions. No git config tricks.
 - **No verify command.** The agent runs the checks it knows (from AGENTS.md, CLAUDE.md, …)
   and reports them; the user can run their own in the hidden worktree before accepting.
-- **Hidden worktree** under `.git/mate/resolve/<branch>/worktree`, detached HEAD. The user's
-  worktree is never touched until accept.
+- **Hidden worktree** under `.git/mate/resolve/<branch>/worktree`, detached HEAD, created
+  with `git worktree add --lock` so plain `git worktree prune`/`remove` leave it alone. The
+  user's worktree is never touched until accept.
+- **Hidden from other commands**: `git::list_worktrees()` drops entries under
+  `<git-common-dir>/mate/resolve/`, so `finish --all`, `overview`, `checkout`, `sync` and
+  shell completion never see (or remove) it. Only `resolution/` lists them, through its own
+  function.
+- **Pending branches are frozen**: every command that rewrites, resets or deletes a branch
+  (`update`, `sync`, `finish`, `finish --all`) skips or refuses a branch with a resolution
+  in `running`, `pending`, `failed` or `orphaned` state, and skips branches stacked on it.
+  One helper, `resolution::state::blocking(branch)`, used by all of them.
 - **Review is persisted state**, handled by a separate `git mate resolve` subcommand.
 - **Agent summary** is free text written to a file, guided to be short and reviewer-focused.
 
@@ -52,32 +61,54 @@ before doing anything (`llm_not_configured`; the hint names the supported CLIs f
 | `resolve reject [<branch>]` | Remove the hidden worktree; branch unchanged |
 
 `<branch>` defaults to the pending resolution whose worktree contains the cwd. `accept` and
-`reject` cd the shell out of the hidden worktree (to the branch's worktree, else the main
-worktree) when run from inside it.
+`reject` run from inside the hidden worktree first `set_current_dir` to the branch's
+worktree, else the main worktree (as `finish_all.rs` does), **before** removing anything,
+so the later `git worktree prune` and reporting don't run in a deleted directory; then they
+emit the shell cd to the same place.
 
 ## Flow
 
 1. `update` runs as today. A branch whose rebase/merge is conflict-free lands as today.
 2. On `Integration::Conflict` with resolve enabled (and not `--dry-run`):
-   1. Create `.git/mate/resolve/<branch>/`, `git worktree add --detach worktree <old-tip>`,
+   1. Create `.git/mate/resolve/<branch>/`,
+      `git worktree add --lock --reason "git-mate resolve" --detach worktree <old-tip>`,
       always copy ignored local config files (reuse `fs::copy_ignored_files`) from the
       branch's worktree, else the main worktree (as `checkout` does). No setting or flag:
       the worktree is throwaway and the agent needs `.env` etc. to run checks. The
       "copied N files" message is info-level or suppressed, not part of the update report.
-   2. Start the operation there: `git rebase --onto <base-tip> <boundary>` or
-      `git merge --no-edit <base>`. It stops at the conflict.
-   3. Snapshot `git for-each-ref` (all refs except the worktree's own HEAD).
-   4. Write `state.json` (status `running`).
-   5. Run the agent with cwd = worktree, prompt from `llm/prompt.rs`.
-   6. Run the checks (below), classify commits, write `state.json` (status `pending`
-      or `failed`).
+   2. Start the operation there, always on the SHAs recorded in step 1's snapshot (the
+      same `base-tip` that `integrate.rs` found conflicting, whether `base_ref` is a local
+      or a remote ref), never on a ref name that may have moved:
+      `git rebase --onto <base-tip> <boundary>`, or
+      `git merge --no-edit -m "<msg>" <base-tip>` with `<msg>` the message today's merge
+      path produces for `base_ref` (`Merge branch 'main' into feature-x`, or the
+      remote-tracking wording), so the result matches a conflict-free update.
+   3. Check how it ended, and launch the agent only in the first case:
+      - **stopped at a conflict** (operation in progress and `git ls-files -u` not empty):
+        continue with step 4.
+      - **finished without stopping** (e.g. rerere replayed a recorded resolution, or the
+        rebase machinery succeeds where `git replay` gave up): no agent. Run the checks and
+        classification and save a resolution with `"resolvedBy": "git"` and the note
+        `completed without conflicts`; `review` keeps it pending, `auto` accepts it.
+      - **failed to start or stopped for another reason** (error, no unmerged paths): abort
+        any operation, remove the hidden worktree and state dir, and report the branch as
+        today's `needs_attention` conflict with the git error in the hint.
+   4. Snapshot the watched refs (see Checks) and write `state.json` (status `running`).
+   5. Run the agent with cwd = worktree, prompt from `llm/prompt.rs`; record its pid and
+      start time in `state.json`. It stays in git-mate's process group, so Ctrl-C reaches
+      both. A drop guard on the `Child` kills it if git-mate returns early or unwinds from
+      a panic (the default `panic = "unwind"`; don't switch to `abort`).
+   6. On agent exit, compare the watched refs once and **store** the result as
+      `refsChanged` in `state.json`. Then run the remaining checks, classify commits,
+      write `state.json` (status `pending` or `failed`).
    7. `review`: with a terminal, show the review prompt; otherwise report pending.
       `auto`: accept if there are no warnings and no hard failures, else pending.
-3. Branches stacked on a branch whose resolution is pending (or failed/rejected) are
-   skipped: "waiting for review of <parent>".
-4. A later `update` of a branch with a pending resolution skips it with
-   `hint: git mate resolve show <branch>`. `finish` of such a branch refuses until
-   it's accepted or rejected.
+3. Branches stacked on a branch whose resolution is running, pending, failed or orphaned
+   are skipped: "waiting for review of <parent>".
+4. Pending branches are frozen (see Decisions): a later `update` or `sync` skips the
+   branch with `hint: git mate resolve show <branch>` (no rebase, no merge, no deletion as
+   merged), and skips its stacked children; `finish <branch>` refuses; `finish --all`
+   skips it and names it in the report. `overview` marks it `resolution pending`.
 5. `--dry-run --resolve` reports `"action": "would-resolve"` for conflicting branches
    without running anything.
 
@@ -90,10 +121,26 @@ Hard failures (cannot accept; worktree kept):
 - merge strategy: HEAD's first-parent chain doesn't contain the old tip
 
 Warnings (shown; block `auto`, not manual accept):
-- an original commit is missing from the result (`dropped`)
-- refs outside the worktree changed during the run (catches an attempted push, a fetch,
-  a branch moved) — list which
+- an original commit is missing from the result and its patch is not already in the base
+  (`dropped`). Missing commits whose patch-id is in `boundary..base-tip` (as
+  `git cherry` reports them) are classified `upstream`, with no warning: rebase drops
+  those on its own, and the prompt allows `--skip` for them.
+- `refsChanged` is not empty — list which. Computed **once, when the agent exits**, and
+  stored; never recomputed later, so a fetch or commit the user makes after the run never
+  shows up. The watched set is what the agent could plausibly touch and is told not to:
+  - `refs/heads/*` and `refs/tags/*`: any change during the run
+  - `refs/stash`: any change
+  - `refs/remotes/*`: only entries whose reflog message is `update by push` and whose
+    timestamp falls inside the run window. A fetch (IDE auto-fetch etc.) is ignored.
+
+  Changes the user makes in their own worktrees during the run (a commit on another
+  branch) are still reported: git can't tell who moved a head. The warning names the refs
+  so it's easy to dismiss with a manual accept; `--help` for `--resolve=auto` says that
+  other branch activity during the run keeps the result pending.
 - the agent exited non-zero, or wrote no summary
+
+Only the worktree-derived checks (hard failures, classification, `dropped`) are recomputed
+on `show`/`accept`.
 
 ### Commit classification
 
@@ -108,23 +155,35 @@ git diff <auto> <C'>
 - empty diff and merge-tree reported no conflicts → `clean`
 - merge-tree reported conflicts → `resolved` (+ files)
 - non-empty diff without conflicts → `modified` (+ files)
-- new commit without a match → `added`; original without a match → `dropped`
+- new commit without a match → `added`; original without a match → `upstream` if its
+  patch is in `boundary..base-tip`, else `dropped`
 
 For merges: classify the merge commit with `git show --remerge-diff` semantics (same
 merge-tree computation on its two parents), plus `added` for commits after it.
 
 ### Accept
 
-1. Load state, re-run checks against the worktree's **current** HEAD (manual fixes allowed),
+1. Load state; refuse while the status is `running` or `orphaned` (agent still alive).
+   Re-run the worktree checks against its **current** HEAD (manual fixes allowed),
    reclassify.
-2. If the branch is checked out somewhere: stash its uncommitted changes (reuse
+2. Pre-check: `refs/heads/<branch>` must still be `oldTip`, else `branch_moved` with
+   nothing changed. This runs before anything is stashed.
+3. If cwd is inside the hidden worktree, `set_current_dir` out of it (see
+   `git mate resolve`).
+4. If the branch is checked out somewhere: stash its uncommitted changes (reuse
    `worktree_changes`).
-3. `update-ref refs/heads/<branch> <HEAD> <old-tip>` (reuse `refs::update_ref_from`);
-   on CAS failure: `branch_moved`, nothing changed.
-4. Reset the checked-out worktree to the new tip and reapply the stash (as the
+5. `update-ref refs/heads/<branch> <HEAD> <old-tip>` (reuse `refs::update_ref_from`).
+   If the CAS still fails (the branch moved between steps 2 and 5), pop the stash back
+   into the worktree, then `branch_moved`; if the pop conflicts, keep the stash and
+   report it (`stashKept`) instead of claiming nothing changed.
+6. Reset the checked-out worktree to the new tip and reapply the stash (as the
    `replay` path does today, `merge::reset_hard_in`).
-5. `git worktree remove --force`, delete the state dir, prune.
-6. Report; name stacked children that were skipped (`hint: git mate update <children>`).
+7. `git worktree unlock`, `git worktree remove --force`, delete the state dir, prune.
+8. Report; name stacked children that were skipped (`hint: git mate update <children>`).
+
+Reject: refuse while `running`; for `orphaned`, first terminate the agent (`agentPid`,
+after re-checking its start time: SIGTERM, wait, then SIGKILL) and re-check it's gone. Then step 3, unlock, remove the
+worktree and state dir, prune.
 
 ## State
 
@@ -146,20 +205,29 @@ worktree/      # the hidden worktree
   "oldTip": "…",
   "provider": "claude",
   "status": "running | pending | failed",
+  "resolvedBy": "agent | git",
   "pid": 12345, "pidStartedAt": "…",
+  "agentPid": 12346, "agentStartedAt": "…",
   "startedAt": "…", "durationMs": 134000, "agentExitCode": 0,
-  "refsBefore": { "refs/heads/main": "…", "…": "…" }
+  "refsBefore": { "refs/heads/main": "…", "…": "…" },
+  "refsChanged": [ { "ref": "refs/heads/other", "before": "…", "after": "…" } ]
 }
 ```
 
-Commit table and warnings are recomputed on `show`/`accept`, never stored, so manual
-changes in the worktree are always reflected.
+The commit table, hard failures and `dropped` are recomputed on `show`/`accept`, never
+stored, so manual changes in the worktree are always reflected. `refsChanged` is stored
+once at agent exit (see Checks); `refsBefore` is kept only for debugging.
 
-A `running` state whose git-mate process is gone (`pid` not alive, or alive with a
-different start time, guarding against pid reuse) is read as `failed`. This covers Ctrl-C,
-a crash or a closed terminal without any signal handling: git-mate has none today, and
-Ctrl-C kills it together with the agent. The hidden worktree stays for inspection and
-`resolve reject`.
+A `running` state is read from both processes (each checked by pid **and** start time,
+guarding against pid reuse):
+- git-mate alive → `running`
+- git-mate gone, agent alive → `orphaned` (a crash or abort that skipped the guard, or a
+  closed terminal whose hangup didn't reach the agent): accept refuses, reject
+  kills the agent first, `show` says so.
+- both gone → `failed`. This covers Ctrl-C (it reaches the whole foreground process group,
+  agent included, and the guard covers the rest) and crashes without any signal handling; git-mate has none today.
+
+The hidden worktree stays for inspection and `resolve reject`.
 
 ## JSON shapes
 
@@ -192,7 +260,9 @@ With `auto` and no warnings: `"action": "rebased"|"merged"`, same `resolution` b
 block with a `patch` per non-clean commit. `resolve accept --json` returns
 `{ branch, oldTip, newTip, stashKept, skippedChildren }`; errors use codes
 `no_pending_resolution`, `resolution_failed` (hard failures, with `failures`),
-`branch_moved`, `llm_not_configured`.
+`branch_moved`, `llm_not_configured`, `resolution_running` (accept/reject while the agent
+is alive). Commit `status` is one of `clean`, `resolved`, `modified`, `added`, `dropped`,
+`upstream`; `resolution` also carries `resolvedBy` and, when non-empty, `refsChanged`.
 
 ## Providers
 
@@ -252,7 +322,8 @@ src/llm/mod.rs            declarations only
 src/llm/provider.rs       Provider enum, config reading, invocation per CLI
 src/llm/prompt.rs         resolve prompt
 src/resolution/mod.rs     declarations only
-src/resolution/state.rs   paths, state.json read/write, listing pending
+src/resolution/state.rs   paths, state.json read/write, listing pending, `blocking(branch)`,
+                          process liveness (running/orphaned/failed)
 src/resolution/workspace.rs  hidden worktree create/remove, start operation
 src/resolution/run.rs     snapshot refs, call agent, finish → pending/accepted
 src/resolution/checks.rs  hard failures and warnings
@@ -271,9 +342,10 @@ src/cmd/resolve_report.rs human output and interactive review
    `refactor`/`chore` if no user-facing change; pick when merging).
 2. **`feat(update)`: `--resolve` with pending state and `git mate resolve accept|reject`.**
    `resolution/{state,workspace,run,checks,accept}`, `update_resolve`, `--resolve`/
-   `mate.update.resolve` (`review` only), stacked-children skipping, `update`/`finish`
-   guards for pending branches, minimal `resolve` listing. Test harness: a fake agent
-   script in `tests/common` used via `mate.llm.provider=custom`.
+   `mate.update.resolve` (`review` only), stacked-children skipping, hidden worktrees
+   filtered from `list_worktrees()`, `update`/`sync`/`finish`/`finish --all` guards for
+   pending branches, `overview` marker, minimal `resolve` listing. Test harness: a fake
+   agent script in `tests/common` used via `mate.llm.provider=custom`.
 3. **`feat(resolve)`: review.** `classify`, `resolve show [--json]` with patches,
    `resolve open`, interactive review prompt in `update` and bare `resolve`.
 4. **`feat(update)`: `--resolve=auto`.** Auto-accept on no warnings; stacks continue in
@@ -286,15 +358,27 @@ src/cmd/resolve_report.rs human output and interactive review
 
 The fake agent script, driven by env vars set per test, can: resolve by taking one side
 and continuing; also amend/add a commit; `--skip` a commit (→ `dropped`); leave the rebase
-in progress (→ hard failure); move another branch (→ refs warning); exit non-zero; skip
-writing the summary.
+in progress (→ hard failure); move another branch (→ refs warning); push to a local bare
+remote (→ refs warning via `update by push`); run `git fetch` (→ no warning); stay alive in
+the background after git-mate exits (→ `orphaned`); exit non-zero; skip writing the
+summary.
 
 Cases:
 - conflict without `--resolve` behaves as today
 - `--resolve` → `action: resolved`, `status: pending`, branch ref unchanged, worktree exists
 - `resolve accept` moves the ref; checked-out worktree updated, its uncommitted changes kept
-- `resolve accept` after the branch moved → `branch_moved`, nothing changed
+- `resolve accept` after the branch moved → `branch_moved`, nothing changed, the
+  checked-out worktree's uncommitted changes still in place (not stashed)
 - `resolve reject` → worktree and state gone, branch unchanged
+- `resolve accept` and `resolve reject` run with cwd inside the hidden worktree succeed
+- refs moved after the run (commit on main, fetch) don't appear in `resolve show --json`
+- a commit cherry-picked to the base is `upstream`, not `dropped`, and `auto` accepts
+- operation that completes without conflicts in the hidden worktree (rerere) → no agent
+  run, `resolvedBy: git`; one that fails to start → plain conflict outcome, no state left
+- merge strategy with a remote base (`origin/main`): the merge commit's second parent is
+  `state.base.tip`
+- hidden worktree absent from `overview --json` and untouched by `finish --all`
+- `sync` neither rebases nor deletes a pending branch, and skips its stacked children
 - manual commit in the hidden worktree before accept is what lands
 - each warning and hard failure is reported; hard failure refuses accept
 - stacked child skipped while parent pending; `--resolve=auto` updates the whole stack
@@ -302,9 +386,10 @@ Cases:
 - merge strategy end to end
 - branch not checked out anywhere end to end
 - `--dry-run --resolve` runs no agent
-- `update`/`finish` on a branch with a pending resolution
+- `update`/`finish`/`finish --all` on a branch with a pending resolution
 - `llm_not_configured`
-- `running` state with a dead pid is reported as `failed` and can be rejected
+- `running` state with both pids dead is reported as `failed` and can be rejected;
+  with the agent alive it's `orphaned`, accept refuses, reject kills the agent then removes
 
 ## Decisions on former open points
 
