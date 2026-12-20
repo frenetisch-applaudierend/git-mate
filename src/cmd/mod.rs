@@ -9,6 +9,7 @@ pub mod overview;
 pub mod protocol;
 pub mod resolve;
 mod resolve_report;
+mod resolve_review;
 pub mod skill;
 pub mod sync;
 mod sync_chooser;

@@ -259,7 +259,7 @@ pub(crate) fn finish_branch(
     if let Some(state) = crate::resolution::blocking(target_branch)? {
         return Err(crate::output::CommandError::branch(
             format!(
-                "{target_branch} has a {} resolution; accept or reject it first: git mate resolve accept|reject {target_branch}",
+                "{target_branch} has a {} resolution; review it first: git mate resolve show {target_branch}",
                 state.status().as_str()
             ),
             "resolution_pending",

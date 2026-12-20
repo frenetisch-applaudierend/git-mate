@@ -51,7 +51,8 @@ Pass --resolve to hand a branch whose rebase or merge would conflict to a coding
 starts the rebase or merge in a hidden worktree under .git/mate/resolve/ and the agent
 finishes it there; it may amend or add commits and run the project's checks, but not
 push. The branch itself is left as it was: the result waits for review with
-`git mate resolve`, which accepts or rejects it. Until then, update and sync leave the
+`git mate resolve`, which accepts or rejects it; on a terminal, update shows each result's
+commit table and asks right away ([a]ccept [d]iff [o]pen [l]ater [r]eject). Until then, update and sync leave the
 branch and the branches stacked on it alone, and finish refuses it.
 
 Settings: mate.update.strategy (`rebase` or `merge`), mate.update.stack (`ask`, `true` or
@@ -329,6 +330,14 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
         );
     } else {
         report::print(&outcomes);
+        if !dry_run && super::confirm::can_ask() {
+            // The report just showed what the agent said; ask about each
+            // resolution in turn.
+            for resolution in outcomes.iter().filter_map(|o| o.resolution.as_ref()) {
+                eprintln!();
+                super::resolve_review::review(resolution, super::resolve_review::Summary::Omit)?;
+            }
+        }
     }
     Ok(())
 }
@@ -368,7 +377,7 @@ fn execute(
                 }
                 outcome.skipped(
                     format!("waiting for review of {parent}"),
-                    Some(format!("git mate resolve accept {parent}")),
+                    Some(format!("git mate resolve show {parent}")),
                 )
             }
             (_, _, Ok(Detection::Found(base))) => {
