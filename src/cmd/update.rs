@@ -55,10 +55,17 @@ push. The branch itself is left as it was: the result waits for review with
 commit table and asks right away ([a]ccept [d]iff [o]pen [l]ater [r]eject). Until then, update and sync leave the
 branch and the branches stacked on it alone, and finish refuses it.
 
+With --resolve=auto, update accepts the result itself, and goes on with the branches
+stacked on it, unless something came up: a commit went missing that the base doesn't
+already have, the agent failed or wrote no summary, or a branch, tag, the stash or a
+remote branch (by a push) moved while the agent ran. git can't tell who moved a ref, so
+other branch activity during the run, yours included, keeps the result pending for
+review too.
+
 Settings: mate.update.strategy (`rebase` or `merge`), mate.update.stack (`ask`, `true` or
 `false`), mate.update.push (`false`, `ff`, `ask` or `force`), mate.update.sync (a
-boolean) and mate.update.resolve (`false` or `review`) set the defaults for the flags
-above."
+boolean) and mate.update.resolve (`false`, `review` or `auto`) set the defaults for the
+flags above."
 )]
 pub struct UpdateArgs {
     #[arg(
@@ -130,7 +137,7 @@ pub struct UpdateArgs {
         require_equals = true,
         default_missing_value = "review",
         conflicts_with = "no_resolve",
-        help = "Have a coding agent resolve conflicts, for review with `git mate resolve` [default: mate.update.resolve, else don't]"
+        help = "Have a coding agent resolve conflicts, for review with `git mate resolve`, or with `auto` accepted unless something came up (other branch activity during the run keeps it pending) [default: mate.update.resolve, else don't]"
     )]
     pub resolve: Option<ResolveMode>,
     #[arg(
@@ -201,8 +208,11 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
     let dry_run = args.dry_run;
     let sync_first = sync_enabled(&args)?;
     // Without an agent to hand conflicts to, fail before anything changes.
-    let llm = match update_resolve::mode(args.resolve, args.no_resolve)? {
-        Some(ResolveMode::Review) => Some(crate::llm::Config::read()?),
+    let resolver = match update_resolve::mode(args.resolve, args.no_resolve)? {
+        Some(mode) => Some(update_resolve::Resolver {
+            mode,
+            llm: crate::llm::Config::read()?,
+        }),
         None => None,
     };
     // Without anybody to ask, `ask` needs the answer up front, before
@@ -293,7 +303,7 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
             strategy,
             &worktrees,
             Some(PushMode::Ff),
-            llm.as_ref(),
+            resolver.as_ref(),
             true,
         );
         let force: Vec<&str> = predicted
@@ -315,7 +325,7 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
         strategy,
         &worktrees,
         push,
-        llm.as_ref(),
+        resolver.as_ref(),
         dry_run,
     );
 
@@ -333,7 +343,11 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
         if !dry_run && super::confirm::can_ask() {
             // The report just showed what the agent said; ask about each
             // resolution in turn.
-            for resolution in outcomes.iter().filter_map(|o| o.resolution.as_ref()) {
+            for resolution in outcomes
+                .iter()
+                .filter_map(|o| o.resolution.as_ref())
+                .filter(|r| r.accepted.is_none())
+            {
                 eprintln!();
                 super::resolve_review::review(resolution, super::resolve_review::Summary::Omit)?;
             }
@@ -349,7 +363,7 @@ fn execute(
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
     push: Option<PushMode>,
-    llm: Option<&crate::llm::Config>,
+    resolver: Option<&update_resolve::Resolver>,
     dry_run: bool,
 ) -> Vec<UpdateOutcome> {
     // Branches this run moved (or, under --dry-run, would move), so a
@@ -387,7 +401,7 @@ fn execute(
                     &base,
                     strategy,
                     worktrees,
-                    llm,
+                    resolver,
                     dry_run,
                     base_moved,
                 )
@@ -410,10 +424,13 @@ fn execute(
             ),
             (_, _, Err(e)) => outcome.failed(e),
         };
-        if matches!(outcome.action, "rebased" | "merged") {
+        // `--dry-run --resolve=auto` can't tell whether the agent's result
+        // would be accepted; it reports the stack on it as if it were.
+        let would_auto = outcome.action == "would-resolve"
+            && resolver.is_some_and(|r| r.mode == ResolveMode::Auto);
+        if matches!(outcome.action, "rebased" | "merged") || would_auto {
             moved.insert(outcome.branch.clone());
-        }
-        if matches!(outcome.action, "resolved" | "would-resolve")
+        } else if matches!(outcome.action, "resolved" | "would-resolve")
             || outcome
                 .reason
                 .as_deref()
@@ -793,7 +810,7 @@ fn update_branch(
     base: &Base,
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
-    llm: Option<&crate::llm::Config>,
+    resolver: Option<&update_resolve::Resolver>,
     dry_run: bool,
     base_moved: bool,
 ) -> Result<UpdateOutcome, String> {
@@ -884,13 +901,13 @@ fn update_branch(
                     },
                 ),
             };
-            match llm {
+            match resolver {
                 Some(_) if dry_run => {
                     outcome.action = "would-resolve";
                     outcome.reason = Some(reason);
                     outcome
                 }
-                Some(llm) => update_resolve::resolve(
+                Some(resolver) => update_resolve::resolve(
                     outcome,
                     update_resolve::Conflict {
                         branch,
@@ -903,7 +920,7 @@ fn update_branch(
                         reason,
                         hint,
                     },
-                    llm,
+                    resolver,
                 ),
                 None => outcome.skipped(reason, Some(hint)),
             }

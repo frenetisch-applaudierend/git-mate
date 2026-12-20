@@ -10,6 +10,17 @@ pub enum ResolveMode {
     /// Let the agent resolve it, and keep the result for review with
     /// `git mate resolve`.
     Review,
+    /// Let the agent resolve it, and accept the result on its own unless
+    /// something came up: dropped commits, an agent that failed or wrote no
+    /// summary, or refs that moved during the run (other branch activity
+    /// meanwhile, yours included, keeps the result pending for review).
+    Auto,
+}
+
+/// Who resolves conflicts, and what becomes of the result.
+pub struct Resolver {
+    pub mode: ResolveMode,
+    pub llm: crate::llm::Config,
 }
 
 /// `--resolve[=<mode>]` and `--no-resolve` win, then `mate.update.resolve`,
@@ -27,8 +38,9 @@ pub fn mode(resolve: Option<ResolveMode>, no_resolve: bool) -> Result<Option<Res
     match value.to_ascii_lowercase().as_str() {
         "false" | "no" | "off" | "0" => Ok(None),
         "review" => Ok(Some(ResolveMode::Review)),
+        "auto" => Ok(Some(ResolveMode::Auto)),
         _ => Err(format!(
-            "invalid value for mate.update.resolve: {value:?}; expected \"false\" or \"review\""
+            "invalid value for mate.update.resolve: {value:?}; expected \"false\", \"review\" or \"auto\""
         )),
     }
 }
@@ -82,12 +94,13 @@ pub struct Conflict<'a> {
 }
 
 /// Have the agent resolve `conflict` in a hidden worktree, and report the
-/// pending resolution.
+/// pending resolution, or, with `auto` and nothing to look at, accept it.
 pub fn resolve(
     mut outcome: UpdateOutcome,
     conflict: Conflict,
-    llm: &crate::llm::Config,
+    resolver: &Resolver,
 ) -> UpdateOutcome {
+    let llm = &resolver.llm;
     let config_from = match conflict.worktree {
         Some(path) => std::path::PathBuf::from(path),
         None => match crate::git::find_main_worktree() {
@@ -137,6 +150,9 @@ pub fn resolve(
                 ));
             }
             outcome.resolution = Some(*report);
+            if resolver.mode == ResolveMode::Auto && status == crate::resolution::Status::Pending {
+                auto_accept(&mut outcome, conflict.strategy);
+            }
             outcome
         }
         Ok(crate::resolution::Outcome::NotStarted(e)) => outcome.skipped(
@@ -144,5 +160,32 @@ pub fn resolve(
             Some(conflict.hint),
         ),
         Err(e) => outcome.failed(e),
+    }
+}
+
+/// Accept the resolution in `outcome` if nothing came up that a person
+/// should look at; otherwise it stays pending, as with `review`.
+fn auto_accept(outcome: &mut UpdateOutcome, strategy: Strategy) {
+    let Some(resolution) = outcome.resolution.as_mut() else {
+        return;
+    };
+    if !resolution.warnings.is_empty() || !resolution.failures.is_empty() {
+        return;
+    }
+    match crate::resolution::accept(&resolution.branch) {
+        Ok(accepted) => {
+            resolution.status = "accepted";
+            resolution.accepted = Some("auto");
+            resolution.new_tip = Some(accepted.new_tip);
+            outcome.action = match strategy {
+                Strategy::Rebase => "rebased",
+                Strategy::Merge => "merged",
+            };
+            outcome.hint = None;
+            outcome.stash_kept = accepted.stash_kept;
+        }
+        Err(e) => {
+            outcome.reason = Some(format!("could not accept it on its own: {}", e.message()));
+        }
     }
 }
