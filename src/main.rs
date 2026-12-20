@@ -5,6 +5,9 @@ mod complete;
 mod cwd;
 mod fs;
 mod git;
+// Not used yet: `update --resolve` will run the agent.
+#[allow(dead_code, unused_imports)]
+mod llm;
 mod output;
 mod shell_protocol;
 
