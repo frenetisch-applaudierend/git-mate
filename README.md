@@ -335,9 +335,10 @@ next to the one it was made from:
 `open`, it also defaults to the only resolution there is. To change the result before
 accepting it, `open` it, edit, and commit (or amend). Whatever is in the hidden worktree
 when you accept it is what lands. `accept` checks the result again first. It refuses with
-`branch_moved` if the branch moved since the agent started, and with `resolution_failed`
-if the result is broken (e.g. the rebase is still in progress). It then updates the
-worktree the branch is checked out in, keeping its uncommitted changes.
+`branch_moved` if the branch moved since the agent started, with `resolution_failed`
+if the result is broken (e.g. the rebase is still in progress), and with
+`operation_in_progress` while the branch is being rebased or merged in its own worktree.
+It then updates the worktree the branch is checked out in, keeping its uncommitted changes.
 
 A resolution is `running` while the agent works, `pending` when it can be accepted,
 `failed` when it can't be accepted as it is, and `orphaned` when git-mate was interrupted
@@ -345,14 +346,22 @@ but the agent is still running (`reject` stops it).
 
 With `--json`, the list prints `resolutions`. `show` prints one resolution:
 - `branch`, `status`, `strategy`, `base`, `worktree`, `provider`
-- `resolvedBy` (the provider, or `git` when the rebase or merge went through without conflicts in the hidden worktree)
+- `resolvedBy` (`agent`, or `git` when the rebase or merge went through without conflicts in the hidden worktree and no agent ran)
 - `durationMs`, `oldTip`, `newTip`, `summary`
 - `commits` (each with `original`, `rewritten`, `subject`, `status`, `files` and `patch`: for resolved and modified commits, the diff from what git makes of the original, conflict markers included, to the result)
-- `warnings` and `failures` (each `code` and `message`)
+- `warnings` and `failures` (each `code` and `message`). Warnings keep `--resolve=auto`
+  from accepting: `dropped` (commits are missing and not in the base), `refs-changed`
+  (refs moved while the agent ran), `agent-failed` (it exited non-zero or was killed),
+  `no-summary`. Failures make it `failed`: `worktree-missing`, `operation-in-progress`,
+  `uncommitted-changes` (in the hidden worktree), `base-missing` (the result doesn't
+  contain the base), `branch-commits-missing` (a merge lost the branch's first-parent line)
 - `refsChanged`
 
 `accept` prints `branch`, `oldTip`, `newTip`, `stashKept`, and `skippedChildren` (the
-stacked branches to update now). `open` prints `cd`, the hidden worktree's path.
+stacked branches to update now). `reject` prints `branch` and `stoppedAgent` (`true` when
+it stopped an orphaned agent). Both also print `cd` when run from inside the hidden
+worktree, which they remove: where the shell went instead. `open` prints `cd`, the
+hidden worktree's path.
 
 ```bash
 git mate resolve                    # list, or review the only pending one
@@ -393,9 +402,9 @@ On failure, `error.code` tells what went wrong, and `data` (when present) gives 
 | `resolution_pending` | `finish` won't delete a branch with a resolution that isn't accepted or rejected yet | `branch` |
 | `no_pending_resolution` | `resolve` found no resolution (for the branch named) | `branch` when named |
 | `branch_required` | `resolve` couldn't tell which resolution was meant: name the branch | `resolutions` |
-| `branch_moved` | `resolve accept`: the branch moved since the agent started; nothing changed | `branch`, `expected`, `actual` |
+| `branch_moved` | `resolve accept`: the branch moved since the agent started; nothing changed, unless `stashKept` is `true`: the branch's worktree's uncommitted changes are then left in the stash | `branch`, `expected`, `actual`, `stashKept` |
 | `resolution_failed` | `resolve accept`: the result can't be accepted as it is | `branch`, `failures` |
-| `resolution_running` | `resolve accept`: the agent is still running | `branch`, `status` |
+| `resolution_running` | `resolve accept`, `reject`: the agent is still running (`status` `running`; `accept` also refuses an `orphaned` one, which `reject` stops) | `branch`, `status` |
 | `worktree_missing` | `resolve open`: the hidden worktree is gone; reject the resolution | `branch` |
 | `stash_reapply_failed` | `new` succeeded, but carried-over changes could not be reapplied; they are kept in the stash | the command's usual result |
 | `unsupported` | `--json` isn't supported by this command | |
