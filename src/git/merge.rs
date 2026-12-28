@@ -97,6 +97,28 @@ pub fn content_merged_into(target: &str, branch: &str) -> Result<Option<MergedAt
     Ok(merged_at_tip.then_some(MergedAt::Unknown))
 }
 
+/// Whether the changes on `branch` have landed in the remote's default branch
+/// as of the last fetch, even if its commits have not (e.g. a squash-merged
+/// pull request whose remote branch was deleted). A branch without any net
+/// change, such as one with only empty commits or a commit and its revert,
+/// has nothing that could be found there, so it doesn't count as landed.
+pub fn landed_in_remote_default(branch: &str) -> Result<bool, String> {
+    let Ok(default) = super::branch::detect_default_branch(false) else {
+        return Ok(false);
+    };
+    // Never the local default branch: it may have unpushed commits itself.
+    let target = format!("refs/remotes/origin/{default}");
+    let branch = format!("refs/heads/{branch}");
+    let Ok(base) = run_output(&["merge-base", &target, &branch]) else {
+        return Ok(false);
+    };
+    let tree = |rev: &str| run_output(&["rev-parse", &format!("{rev}^{{tree}}")]);
+    if tree(base.trim())? == tree(&branch)? {
+        return Ok(false);
+    }
+    Ok(content_merged_into(&target, &branch)?.is_some())
+}
+
 /// Where `tip`, an ancestor of `target`, was merged: the oldest of
 /// `target`'s first-parent commits that contains it.
 fn merged_ancestor(target: &str, tip: &str) -> Result<Option<MergedAt>, String> {

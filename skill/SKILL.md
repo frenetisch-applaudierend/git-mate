@@ -16,8 +16,10 @@ stays on one branch: status, diff, log, add, commit, stash, push of the current 
     `data.path`). Ask the user which one, then retry with it. Empty `retryWith`: the user
     has to commit or stash in `data.path` first. `--force` (from `finish`) discards them:
     only with the user's explicit consent.
-  - `unpushed_commits`: `finish` would delete commits that exist nowhere else. Ask before
-    retrying with `--force`.
+  - `unpushed_commits`: `finish` would delete commits that are on no remote and whose
+    changes aren't in the remote's default branch as of the last fetch (squash merges are
+    recognized). If the pull request was merged since, `git fetch` and retry; otherwise ask
+    before retrying with `--force`.
   - `branch_exists`, `branch_not_found`, `invalid_branch_name`, `default_branch`,
     `finish_current_branch`: report and ask; don't guess another name.
   - `pull_request_branch_not_found`: the pull request comes from a fork (or its branch
@@ -168,7 +170,8 @@ they are stacked on; detected from the commit graph). Conflict-free or not at al
 Deletes a branch the user is done with: removes its linked worktree, or switches the main
 worktree to the default branch, then deletes the local branch.
 
-- Refuses when the branch has unpushed commits (`unpushed_commits`) or its linked
+- Refuses when the branch has unpushed commits (`unpushed_commits`; not if their changes
+  already landed in the remote's default branch, e.g. by a squash merge) or its linked
   worktree has uncommitted changes (`uncommitted_changes`). `--force` discards both.
   Never pass `--force` without the user's explicit consent.
 - `data.path` is the worktree the branch was in. If it was linked, it no longer exists:

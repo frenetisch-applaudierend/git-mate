@@ -129,6 +129,11 @@ to touch a worktree while a rebase, merge or the like is in progress there. `--f
 changes and aborts the operation first (a branch being rebased is finished as it was before the
 rebase).
 
+Commits that are on no remote don't count as unpushed if their changes are already in the remote's
+default branch. So a branch whose pull request was squash- or rebase-merged can be finished without
+`--force`, even after its remote branch was deleted. This goes by the last fetch; run `git mate sync`
+first if the merge is newer.
+
 `--all` cleans up everything at once: it finishes the branch of every linked worktree (removing
 worktrees with a detached HEAD too) and switches the main worktree to the default branch, finishing
 the branch it was on. Branches that aren't checked out anywhere are left alone, and so is the default
@@ -288,7 +293,7 @@ On failure, `error.code` tells what went wrong, and `data` (when present) gives 
 | Code | Meaning | `data` |
 |------|---------|--------|
 | `uncommitted_changes` | Uncommitted changes are in the way | `path` (the worktree), `retryWith` (flags that resolve it, in place of `--take-changes`/`--start-fresh` if given; empty: commit or stash first) |
-| `unpushed_commits` | `finish` would lose unpushed commits | `branch` (`path` for a detached HEAD under `--all`), `retryWith` |
+| `unpushed_commits` | `finish` would lose unpushed commits whose changes aren't in the remote's default branch | `branch` (`path` for a detached HEAD under `--all`), `retryWith` |
 | `operation_in_progress` | `finish` won't touch a worktree with a rebase, merge or the like in progress | `path`, `operation`, `retryWith` |
 | `branch_not_found` | The branch doesn't exist (`checkout` also looked on the remotes) | `branch` |
 | `invalid_pull_request_url` | `checkout` was given a URL that is not a pull request URL | |
