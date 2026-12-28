@@ -96,6 +96,163 @@ fn finish_unpushed_commits_requires_force() {
     );
 }
 
+fn commit_file(dir: &std::path::Path, name: &str, message: &str) {
+    std::fs::write(dir.join(name), message).unwrap();
+    common::git(dir, &["add", name]);
+    common::git(dir, &["commit", "-q", "-m", message]);
+}
+
+/// A pushed branch with two commits, checked out in the main worktree.
+fn push_feature(repo: &common::RepoWithRemote, branch: &str) {
+    repo.local_git(&["checkout", "-q", "-b", branch, "origin/main"]);
+    commit_file(repo.local_path(), "a.txt", "add a");
+    commit_file(repo.local_path(), "b.txt", "add b");
+    repo.local_git(&["push", "-q", "-u", "origin", branch]);
+}
+
+/// Squash-merge `branch` on the remote, delete it there and fetch, leaving
+/// the local main branch behind.
+fn squash_merge_on_remote(repo: &common::RepoWithRemote, branch: &str) {
+    let scratch = tempfile::TempDir::new().unwrap();
+    let dir = scratch.path();
+    common::git(
+        dir,
+        &["clone", "-q", repo.bare_path().to_str().unwrap(), "."],
+    );
+    common::git(dir, &["config", "user.email", "test@test.com"]);
+    common::git(dir, &["config", "user.name", "Test"]);
+    common::git(
+        dir,
+        &["merge", "-q", "--squash", &format!("origin/{branch}")],
+    );
+    common::git(dir, &["commit", "-q", "-m", "Feature (#42)"]);
+    common::git(dir, &["push", "-q", "origin", "main"]);
+    repo.delete_remote_branch(branch);
+    repo.local_fetch();
+    assert!(!repo.remote_tracking_exists(&format!("origin/{branch}")));
+}
+
+fn assert_refused_as_unpushed(repo: &common::RepoWithRemote, branch: &str) {
+    let output = common::git_mate()
+        .args(["--json", "finish", branch])
+        .current_dir(repo.local_path())
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    common::assert_json_error_code(&output, "unpushed_commits");
+    assert!(repo.local_branch_exists(branch));
+}
+
+#[test]
+fn finish_squash_merged_branch_succeeds_without_force() {
+    let repo = common::RepoWithRemote::new();
+    push_feature(&repo, "feature/x");
+    squash_merge_on_remote(&repo, "feature/x");
+
+    common::git_mate()
+        .args(["finish"])
+        .current_dir(repo.local_path())
+        .assert()
+        .success();
+    assert_eq!(repo.local_current_branch(), "main");
+    assert!(!repo.local_branch_exists("feature/x"));
+}
+
+#[test]
+fn finish_squash_merged_branch_succeeds_without_origin_head() {
+    let repo = common::RepoWithRemote::new();
+    push_feature(&repo, "feature/x");
+    squash_merge_on_remote(&repo, "feature/x");
+    repo.local_git(&["config", "remote.origin.followRemoteHEAD", "never"]);
+    repo.local_git(&["remote", "set-head", "origin", "--delete"]);
+
+    common::git_mate()
+        .args(["finish"])
+        .current_dir(repo.local_path())
+        .assert()
+        .success();
+    assert!(!repo.local_branch_exists("feature/x"));
+}
+
+#[test]
+fn finish_squash_merged_branch_with_later_commit_requires_force() {
+    let repo = common::RepoWithRemote::new();
+    push_feature(&repo, "feature/x");
+    squash_merge_on_remote(&repo, "feature/x");
+    commit_file(repo.local_path(), "c.txt", "not in the pull request");
+
+    assert_refused_as_unpushed(&repo, "feature/x");
+}
+
+#[test]
+fn finish_branch_merged_only_into_local_main_requires_force() {
+    let repo = common::RepoWithRemote::new();
+    repo.local_git(&["checkout", "-q", "-b", "feature/x"]);
+    commit_file(repo.local_path(), "a.txt", "add a");
+    repo.local_git(&["checkout", "-q", "main"]);
+    repo.local_git(&["merge", "-q", "--ff-only", "feature/x"]);
+
+    assert_refused_as_unpushed(&repo, "feature/x");
+}
+
+#[test]
+fn finish_unpushed_branch_without_net_change_requires_force() {
+    let repo = common::RepoWithRemote::new();
+    repo.local_git(&["checkout", "-q", "-b", "feature/x"]);
+    commit_file(repo.local_path(), "a.txt", "experiment");
+    repo.local_git(&["revert", "--no-edit", "HEAD"]);
+    // The remote moves on, so there is history to look for the branch in.
+    repo.push_file_commit_to_remote("other.txt", "other", "other work");
+    repo.local_fetch();
+
+    assert_refused_as_unpushed(&repo, "feature/x");
+}
+
+#[test]
+fn finish_all_finishes_squash_merged_and_skips_unmerged_branches() {
+    let repo = common::RepoWithRemote::new();
+    push_feature(&repo, "feature/merged");
+    squash_merge_on_remote(&repo, "feature/merged");
+    let wt_root = tempfile::TempDir::new().unwrap();
+    let wt_path = wt_root.path().join("open");
+    repo.local_git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feature/open",
+        wt_path.to_str().unwrap(),
+        "main",
+    ]);
+    commit_file(&wt_path, "open.txt", "unmerged");
+
+    let data = finish_all_json(repo.local_path(), &[]);
+    assert_eq!(data["finished"].as_array().unwrap().len(), 1, "{data}");
+    assert_eq!(data["finished"][0]["branch"], "feature/merged");
+    assert_eq!(data["skipped"].as_array().unwrap().len(), 1, "{data}");
+    assert_eq!(data["skipped"][0]["branch"], "feature/open");
+    assert_eq!(data["skipped"][0]["code"], "unpushed_commits");
+    assert!(!repo.local_branch_exists("feature/merged"));
+    assert!(repo.local_branch_exists("feature/open"));
+}
+
+#[test]
+fn checkout_finish_accepts_a_squash_merged_branch() {
+    let repo = common::RepoWithRemote::new();
+    push_feature(&repo, "feature/x");
+    squash_merge_on_remote(&repo, "feature/x");
+
+    common::git_mate()
+        .args(["checkout", "main", "--finish"])
+        .current_dir(repo.local_path())
+        .assert()
+        .success();
+    assert_eq!(repo.local_current_branch(), "main");
+    assert!(!repo.local_branch_exists("feature/x"));
+}
+
 #[test]
 fn finish_pushed_branch_succeeds_without_force() {
     // Branch created from origin/main (same commit) — no unpushed commits

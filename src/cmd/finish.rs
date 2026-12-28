@@ -149,7 +149,7 @@ pub(super) const FORCE: Remedy = Remedy {
 };
 
 /// Fail if finishing `branch` without `--force` would lose work: commits that
-/// exist on no remote, or uncommitted changes in its linked worktree.
+/// exist on no remote and whose changes haven't landed in its default branch, or uncommitted changes in its linked worktree.
 pub(crate) fn ensure_finishable(
     branch: &str,
     remedy: &Remedy,
@@ -176,7 +176,10 @@ fn ensure_no_unpushed_commits(
     branch: &str,
     remedy: &Remedy,
 ) -> Result<(), crate::output::CommandError> {
-    if crate::git::has_unpushed_commits(main_wt_path, branch)? {
+    // If it can't be told whether the changes landed, assume they didn't.
+    if crate::git::has_unpushed_commits(main_wt_path, branch)?
+        && !crate::git::landed_in_remote_default(branch).unwrap_or(false)
+    {
         return Err(crate::output::CommandError::with_data(
             format!(
                 "branch '{branch}' has unpushed commits; {}",

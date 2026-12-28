@@ -22,7 +22,9 @@ pub use branch::{
     stash_pop_in, stash_push_in, unset_upstream,
 };
 pub use integrate::{Integration, Merge, Rebase, merge_into_branch, rebase_branch};
-pub use merge::{MergedAt, content_merged_into, patches_already_in, reset_hard_in};
+pub use merge::{
+    MergedAt, content_merged_into, landed_in_remote_default, patches_already_in, reset_hard_in,
+};
 pub use push::{push_branch, push_target};
 pub use refs::{
     commit_exists, commit_summary, count_commits, count_commits_not_in, is_ancestor, resolve_ref,
