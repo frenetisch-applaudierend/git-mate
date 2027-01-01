@@ -22,5 +22,6 @@ serde_json = "1"
 
 [dev-dependencies]
 assert_cmd = "2"
+expectrl = "0.9"
 predicates = "3"
 tempfile = "3"

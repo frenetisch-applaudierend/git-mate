@@ -8,6 +8,8 @@ Built for Bash/Zsh in Linux. Likely works on macOS too. Windows/Powershell is no
 
 **Note:** Some commands automatically `cd` into a different directory. This is only supported if you configure shell integration.
 
+**Signing in:** git-mate uses git's own credentials and never asks for a username or password. If a remote's sign-in is missing or expired, the command fails and says so; for GitHub over HTTPS, `gh auth login` fixes it.
+
 ### `git mate new <branch>`
 
 Creates a new branch from the default branch (e.g. `main`) and switches to it.
