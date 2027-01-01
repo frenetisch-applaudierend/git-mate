@@ -56,7 +56,11 @@ fn try_push(
     let Some(target) = crate::git::push_target(branch)? else {
         return Ok("no-remote");
     };
-    let tip = crate::git::resolve_ref(&format!("refs/heads/{branch}"))?;
+    let tip = match &outcome.old_tip {
+        // Where it would be before updating, fast-forwarded if need be.
+        Some(tip) if dry_run => tip.clone(),
+        _ => crate::git::resolve_ref(&format!("refs/heads/{branch}"))?,
+    };
     let remote = crate::git::resolve_ref(&target.tracking_ref()).ok();
     // No tracking ref for a configured upstream: either it was never pushed
     // (`git mate new` sets the upstream up front) or it was deleted and

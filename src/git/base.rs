@@ -66,12 +66,12 @@ pub fn branch_ref(name: &str) -> String {
     }
 }
 
-/// How many commits `branch` is behind `base`, if bringing it up to date
+/// How many commits `rev` (a branch's tip) is behind `base`, if bringing it up to date
 /// would change it: the base has commits it lacks, or, when rebasing, it
 /// still carries the commits of a parent that has since been merged (a merge
 /// keeps them, so they don't count). `None` if it is up to date.
-pub fn behind(branch: &str, base: &Base, rebase: bool) -> Result<Option<usize>, String> {
-    let tip = rev_parse(&format!("refs/heads/{branch}"))?;
+pub fn behind(rev: &str, base: &Base, rebase: bool) -> Result<Option<usize>, String> {
+    let tip = rev_parse(rev)?;
     let base_tip = rev_parse(&branch_ref(&base.branch))?;
     let drops_merged_parent = rebase && base.source == BaseSource::MergedParent;
     if !drops_merged_parent && super::refs::is_ancestor(&base_tip, &tip)? {
@@ -93,48 +93,31 @@ pub fn behind_base(branch: &str, rebase: bool) -> Result<Option<(Base, usize)>, 
             .lines()
             .map(str::to_string)
             .collect();
-    let Detection::Found(base) = detect_base(branch, &default_branch, &candidates, &[])? else {
+    let Detection::Found(base) = detect_base(branch, &default_branch, &candidates)? else {
         return Ok(None);
     };
-    Ok(behind(branch, &base, rebase)?.map(|count| (base, count)))
-}
-
-/// A local branch that was deleted after bases were first looked at (by
-/// `git mate sync`, say), and where it pointed.
-#[derive(Clone, Debug)]
-pub struct DeletedBranch {
-    pub name: String,
-    pub tip: String,
+    Ok(behind(&format!("refs/heads/{branch}"), &base, rebase)?.map(|count| (base, count)))
 }
 
 /// Detect `branch`'s base among `candidates` (the local branches), with
-/// `default_branch` as the fallback. A branch in `deleted` is only considered
-/// if it was merged into the default branch: then `branch`, stacked on it,
-/// still drops its commits.
+/// `default_branch` as the fallback.
 pub fn detect_base(
     branch: &str,
     default_branch: &str,
     candidates: &[String],
-    deleted: &[DeletedBranch],
 ) -> Result<Detection, String> {
     let tip = rev_parse(&format!("refs/heads/{branch}"))?;
     let default_ref = branch_ref(default_branch);
     let default_tip = rev_parse(&default_ref)?;
     let linked = sharing_commits_beyond(&tip, &default_tip)?;
-    // Each candidate's name, the revision it is at, and whether it is deleted.
-    // Only branches sharing commits beyond the default branch can be stacked
-    // on or under `branch`; deleted ones are few and checked as they are.
-    let all: Vec<(String, String, bool)> = candidates
+    // Each candidate's name and ref. Only branches sharing commits beyond the
+    // default branch can be stacked on or under `branch`.
+    let all: Vec<(String, String)> = candidates
         .iter()
         .filter(|c| c.as_str() != branch && c.as_str() != default_branch && linked.contains(*c))
-        .map(|c| (c.clone(), format!("refs/heads/{c}"), false))
-        .chain(
-            deleted
-                .iter()
-                .map(|d| (d.name.clone(), d.tip.clone(), true)),
-        )
+        .map(|c| (c.clone(), format!("refs/heads/{c}")))
         .collect();
-    let names: Vec<String> = all.iter().map(|(name, _, _)| name.clone()).collect();
+    let names: Vec<String> = all.iter().map(|(name, _)| name.clone()).collect();
     let created_from = if all.is_empty() {
         None
     } else {
@@ -149,16 +132,10 @@ pub fn detect_base(
         uncertain: bool,
     }
     let mut parents = Vec::new();
-    for (candidate, rev, is_deleted) in &all {
-        if candidate == branch || candidate == default_branch {
-            continue;
-        }
+    for (candidate, rev) in &all {
         let Some(link) = stack_link(&tip, rev, &default_tip)? else {
             continue;
         };
-        if *is_deleted && super::merge::content_merged_into(&default_ref, rev)?.is_none() {
-            continue;
-        }
         let named = created_from.as_deref() == Some(candidate.as_str());
         // The candidate was created from `branch`: it is the child (e.g. a
         // backup of `branch` taken before `branch` moved on).

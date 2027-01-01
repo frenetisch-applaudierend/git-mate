@@ -98,6 +98,13 @@ fn checkout_reports_the_failed_sign_in() {
 }
 
 #[test]
+fn update_reports_the_failed_sign_in() {
+    let repo = repo_with_locked_fetch();
+    repo.local_git(&["checkout", "-b", "feature"]);
+    assert_sign_in_error(repo.local_path(), &["update"]);
+}
+
+#[test]
 fn update_reports_a_push_that_needs_a_sign_in() {
     let repo = RepoWithRemote::new();
     repo.local_git(&["config", "remote.origin.pushurl", &locked_remote()]);

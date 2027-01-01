@@ -256,9 +256,19 @@ without asking. A force-push uses `--force-with-lease` against
 what the last fetch saw, so it fails rather than overwrite commits someone else pushed
 meanwhile.
 
-**Syncing first.** `update` works with the local base branches. `--sync` runs
-`git mate sync` first, so they match the remote (with `--json`, sync's result is included
-as `sync`).
+**Fetching first.** `update` first fetches the branches it updates and the ones they are
+based on, and nothing else (`git mate sync` brings everything up to date). Then:
+
+- A base that is behind its remote is fast-forwarded. If that isn't possible, say because
+  uncommitted changes are in the way, the remote-tracking branch (`origin/main`) is used
+  instead. A base that has diverged from its remote is used as it is, with a warning.
+- A branch to update that is behind its own remote branch is fast-forwarded before it is
+  updated. If its remote branch has commits it never had and it has commits of its own, it
+  is skipped: pull them in first. Having rebased, amended or reset it yourself is fine.
+
+`--no-fetch` works with what is there locally, e.g. offline; set `mate.update.fetch` to
+`false` to make that the default, and pass `--fetch` to fetch anyway. `--dry-run` fetches
+too, but moves no branch. (`--sync` and `mate.update.sync` were removed.)
 
 **Resolving conflicts with a coding agent.** `--resolve` hands a branch whose rebase or
 merge would conflict to a coding agent, set with `mate.llm.provider`: `claude` (Claude
@@ -295,11 +305,15 @@ With `--json`, it prints a single JSON document with one entry per branch: `bran
 (`default`, `stacked`, `mergedParent` or `onto`), `mergedParent` (the merged parent whose
 commits were dropped), `strategy`, `behind`, `stashKept` (`true` when uncommitted changes
 could not be reapplied and were left in the stash), `parentBehind`, `reason` / `hint` when
-skipped or failed, and with `--push`, `push` (`pushed`, `forced`, `up-to-date`,
+skipped or failed, `fastForwarded` (how many commits it was fast-forwarded by to match its
+own remote branch first), and with `--push`, `push` (`pushed`, `forced`, `up-to-date`,
 `needs-force-push`, `declined`, `no-remote`, `skipped` or `failed`) and `pushReason`.
 With `--resolve`, a branch the agent worked on also has `resolution`, the same object
 `git mate resolve show --json` prints (without patches); it has `accepted: "auto"` when
 `--resolve=auto` accepted it, and the branch's `action` is then `rebased` or `merged`.
+Next to `branches`, `fetched` tells whether a remote was contacted, and `bases` lists the
+bases that differed from their remote: `branch`, `upstream`, `commits` (how many it lacked),
+`action` (`fast-forwarded`, `used-upstream` or `diverged`) and `reason`.
 
 ```bash
 git mate update                     # rebase the current branch onto its base
@@ -310,9 +324,10 @@ git mate update --onto main         # rebase onto main, whatever the detected ba
 git mate update --all --dry-run     # preview
 git mate update --stack             # also update the branches it is stacked on
 git mate update --push              # push afterwards, asking before a force-push
-git mate update --sync --push=ff    # sync first, push afterwards (no force-push)
+git mate update --push=ff           # push afterwards, but never force-push
+git mate update --no-fetch          # don't fetch first
 git config mate.update.strategy merge  # merge by default
-git config mate.update.sync true       # always sync first
+git config mate.update.fetch false     # don't fetch first by default
 ```
 
 ### `git mate resolve`
@@ -485,7 +500,7 @@ git config mate.worktreeRoot "../worktrees"
 | `mate.update.strategy` | `rebase` / `merge` | How `git mate update` brings in the base when `--strategy` (or `--rebase` / `--merge`) is omitted (default: `rebase`) |
 | `mate.update.stack` | `ask` / `true` / `false` | Whether `git mate update` also updates the branches a branch is stacked on when they are behind (default: `ask`) |
 | `mate.update.push` | `false` / `ff` / `ask` / `force` | Whether and how `git mate update` pushes afterwards; `true` means `ask` (default: `false`) |
-| `mate.update.sync` | boolean | Run `git mate sync` before `git mate update` (default: `false`) |
+| `mate.update.fetch` | boolean | Fetch the branches to update and their bases before `git mate update` (default: `true`) |
 | `mate.update.resolve` | `false` / `review` / `auto` | Whether `git mate update` has a coding agent resolve conflicts, and whether it accepts the result itself (default: `false`) |
 | `mate.llm.provider` | `claude` / `custom` | The coding agent for `update --resolve` |
 | `mate.llm.command` | command line | The agent's command for `mate.llm.provider = custom` |
@@ -496,6 +511,4 @@ Wherever a setting takes `ask`, git-mate asks on the terminal when the question 
 a terminal to ask on (or with `--json`), it refuses before changing anything whenever the question
 could come up, with `decision_required` (`uncommitted_changes` for `mate.new.changes`) and the
 flags that decide in `retryWith`. For `mate.update.push`, that is when a branch would need a
-force-push (predicted as `--dry-run` does). With `--sync`, what the sync changes isn't known
-beforehand, so `mate.update.push` then always needs a decision, and `mate.update.stack` whenever a
-branch to update is stacked. `--dry-run` never needs a decision.
+force-push (predicted as `--dry-run` does). `--dry-run` never needs a decision.

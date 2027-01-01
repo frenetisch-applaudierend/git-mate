@@ -1,3 +1,4 @@
+use super::update_fetch::{self, BaseOutcome, Fetch, Relation};
 use super::update_push::{self, PushMode};
 use super::update_report::{self as report, ParentBehind, Strategy, UpdateOutcome, commits};
 use super::update_resolve::{self, ResolveMode};
@@ -19,7 +20,15 @@ merged into the default branch (also squash- or rebase-merged), the branch is re
 the default branch and the parent's commits are dropped. If the graph can't tell which of
 several branches is the base, the branch is skipped; pass --onto to name it.
 
-Bases are detected before anything changes, and branches are updated after the branches
+Update first fetches the branches it updates and the ones they are based on (only those;
+their remotes' other branches are left for `git mate sync`). A base that is behind its
+remote is fast-forwarded, or, if that isn't possible (uncommitted changes in the way, say),
+the remote-tracking branch is used in its place; one that has diverged is used as it is. A
+branch to update that is behind its own remote branch is fast-forwarded before it is
+updated, and one whose remote branch has commits it never had is skipped: pull them in
+first. Pass --no-fetch to work with what is there locally.
+
+Bases are detected before any branch changes, and branches are updated after the branches
 they are stacked on, so a whole stack moves along in one run.
 
 A rebase or merge only goes through if it is conflict-free; otherwise the branch is left
@@ -37,14 +46,11 @@ where `git push` would push them (branch.<name>.pushRemote, else remote.pushDefa
 the upstream); an already merged branch whose upstream was deleted is not pushed. A
 fast-forward (or creating the remote branch) just happens; a branch whose rebase rewrote
 commits that were already pushed needs a force-push, and --push asks before each one
-(without a terminal, update refuses to run when a branch would need one, or with --sync
-at all, until --push=ff, --push=force or --no-push decides). --push=ff never
-force-pushes and lists such branches as needing one, and --push=force force-pushes
-without asking. A force-push only goes through if the
-remote branch is still where the last fetch saw it (--force-with-lease).
-
-Pass --sync to run `git mate sync` first, bringing the base branches up to date with their
-remotes.
+(without a terminal, update refuses to run when a branch would need one, until --push=ff,
+--push=force or --no-push decides). --push=ff never force-pushes and lists such branches
+as needing one, and --push=force force-pushes without asking. A force-push never
+overwrites commits the branch didn't have, and only goes through if the remote branch is
+still where the last fetch saw it (--force-with-lease).
 
 Pass --resolve to hand a branch whose rebase or merge would conflict to a coding agent
 (mate.llm.provider; only `claude`, or `custom` with mate.llm.command, for now). git-mate
@@ -64,7 +70,7 @@ other branch activity during the run, yours included, keeps the result pending f
 review too.
 
 Settings: mate.update.strategy (`rebase` or `merge`), mate.update.stack (`ask`, `true` or
-`false`), mate.update.push (`false`, `ff`, `ask` or `force`), mate.update.sync (a
+`false`), mate.update.push (`false`, `ff`, `ask` or `force`), mate.update.fetch (a
 boolean) and mate.update.resolve (`false`, `review` or `auto`) set the defaults for the
 flags above."
 )]
@@ -124,12 +130,12 @@ pub struct UpdateArgs {
     pub no_push: bool,
     #[arg(
         long,
-        conflicts_with = "no_sync",
-        help = "Run `git mate sync` first [default: mate.update.sync, else false]"
+        conflicts_with = "no_fetch",
+        help = "Fetch the branches to update and their bases first [default: mate.update.fetch, else true]"
     )]
-    pub sync: bool,
-    #[arg(long, help = "Don't sync first, even if mate.update.sync is set")]
-    pub no_sync: bool,
+    pub fetch: bool,
+    #[arg(long, help = "Don't fetch first; use the branches as they are locally")]
+    pub no_fetch: bool,
     #[arg(
         long,
         value_enum,
@@ -162,9 +168,11 @@ enum StackMode {
 #[serde(rename_all = "camelCase")]
 struct UpdateData {
     dry_run: bool,
-    /// What `--sync` did first.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sync: Option<super::sync::SyncData>,
+    /// Whether a remote was asked for newer commits.
+    fetched: bool,
+    /// Bases that were behind their upstream or have diverged from it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bases: Vec<BaseOutcome>,
     branches: Vec<UpdateOutcome>,
 }
 
@@ -181,25 +189,12 @@ struct Plan {
 struct Branches<'a> {
     default: &'a str,
     local: &'a [String],
-    /// Deleted by `--sync`, but possibly a merged parent.
-    deleted: &'a [crate::git::DeletedBranch],
 }
 
 impl Branches<'_> {
     fn detect_base(&self, branch: &str) -> Result<Detection, String> {
-        crate::git::detect_base(branch, self.default, self.local, self.deleted)
+        crate::git::detect_base(branch, self.default, self.local)
     }
-}
-
-/// Every local branch and the commit it is at.
-fn local_branch_tips() -> Result<Vec<(String, String)>, String> {
-    crate::git::list_local_branches_with_upstream()?
-        .into_iter()
-        .map(|(branch, _)| {
-            let tip = crate::git::resolve_ref(&format!("refs/heads/{branch}"))?;
-            Ok((branch, tip))
-        })
-        .collect()
 }
 
 pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
@@ -207,7 +202,8 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
     let stack = stack_mode(&args)?;
     let push = push_mode(&args)?;
     let dry_run = args.dry_run;
-    let sync_first = sync_enabled(&args)?;
+    let fetch_first = update_fetch::enabled(args.fetch, args.no_fetch)?;
+    warn_removed_config();
     // Without an agent to hand conflicts to, fail before anything changes.
     let resolver = match update_resolve::mode(args.resolve, args.no_resolve)? {
         Some(mode) => Some(update_resolve::Resolver {
@@ -216,63 +212,41 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
         }),
         None => None,
     };
-    // Without anybody to ask, `ask` needs the answer up front, before
-    // anything changes. Which stacked parents are behind, and which branches
-    // will need a force-push, is only known after a sync, so with a sync
-    // first the push decision is required regardless, and the stack decision
-    // whenever a branch to update is stacked at all.
+    // Without anybody to ask, `ask` needs the answer up front, before any
+    // branch changes.
     let must_decide = !dry_run && !super::confirm::can_ask();
-    if must_decide && sync_first {
-        if push == Some(PushMode::Ask) {
-            return Err(push_decision_required(
-                "push mode is ask and update syncs first, so whether a force-push will be needed isn't known yet".to_string(),
-            ));
-        }
-        if stack == StackMode::Ask && !args.all && has_stacked_target(&args)? {
-            return Err(stack_decision_required(
-                "a branch to update is stacked on another branch, which may be behind after syncing".to_string(),
-            ));
-        }
-    }
-
-    // Sync may delete branches (whose remote is gone, e.g. after being
-    // merged). Remember where they were, so a branch stacked on one that was
-    // merged still drops its commits.
-    let tips_before_sync = if sync_first {
-        Some(local_branch_tips()?)
-    } else {
-        None
-    };
-    let sync = if tips_before_sync.is_some() {
-        Some(super::sync::sync(super::sync::SyncArgs {
-            dry_run,
-            // Update is about to bring the branch up to date with its base.
-            skip_behind_base: true,
-            ..Default::default()
-        })?)
-    } else {
-        None
-    };
 
     let default_branch = crate::git::default_base_branch()?;
     let local_branches = crate::git::list_local_branches_with_upstream()?
         .into_iter()
         .map(|(branch, _)| branch)
         .collect::<Vec<_>>();
-    let deleted: Vec<crate::git::DeletedBranch> = tips_before_sync
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(name, _)| !local_branches.contains(name))
-        .map(|(name, tip)| crate::git::DeletedBranch { name, tip })
-        .collect();
-    let branches = Branches {
-        default: &default_branch,
-        local: &local_branches,
-        deleted: &deleted,
-    };
     let targets = targets(&args, &default_branch, &local_branches)?;
     let onto = match &args.onto {
         Some(onto) => Some(onto_base(onto, &targets)?),
+        None => None,
+    };
+
+    let fetch = if fetch_first {
+        fetch(&targets, onto.as_ref(), &default_branch, &local_branches)?
+    } else {
+        Fetch::default()
+    };
+    // Until every decision is made no branch may move, so a base that is
+    // behind its upstream is stood in for by the upstream.
+    let fetched_default = fetch
+        .newer_upstream(&default_branch)
+        .map_or(default_branch.as_str(), |f| f.upstream.as_str());
+    let branches = Branches {
+        default: fetched_default,
+        local: &local_branches,
+    };
+    // `--onto origin/main` may just have been fetched.
+    let onto = match onto {
+        Some(base) => Some(Base {
+            boundary: crate::git::resolve_ref(&crate::git::branch_ref(&base.branch))?,
+            ..base
+        }),
         None => None,
     };
 
@@ -294,6 +268,8 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
         add_stacked_parents(&mut plans, stack, strategy, dry_run, &branches)?;
     }
 
+    use_newer_upstreams(&mut plans, &fetch)?;
+
     let worktrees = crate::git::list_worktrees()?;
     if must_decide && push == Some(PushMode::Ask) {
         // Predict, as --dry-run does, which branches would need a
@@ -303,6 +279,7 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
             &default_branch,
             strategy,
             &worktrees,
+            &fetch,
             Some(PushMode::Ff),
             resolver.as_ref(),
             true,
@@ -320,22 +297,39 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
             .with_detail("needsForcePush", &force));
         }
     }
-    let outcomes = execute(
+
+    let bases = refresh_bases(&mut plans, &fetch, &worktrees, dry_run)?;
+    if !crate::output::json_mode() {
+        update_fetch::print_bases(&bases, dry_run);
+    }
+    let mut outcomes = execute(
         plans,
         &default_branch,
         strategy,
         &worktrees,
+        &fetch,
         push,
         resolver.as_ref(),
         dry_run,
     );
+
+    if dry_run {
+        // The upstreams stood in for bases that would have been
+        // fast-forwarded by now.
+        for base in outcomes.iter_mut().filter_map(|o| o.base.as_mut()) {
+            if let Some(local) = fetch.local_name(base) {
+                *base = local.to_string();
+            }
+        }
+    }
 
     if crate::output::json_mode() {
         crate::output::emit_json_success(
             "update",
             UpdateData {
                 dry_run,
-                sync,
+                fetched: fetch.fetched,
+                bases,
                 branches: outcomes,
             },
         );
@@ -357,12 +351,131 @@ pub fn run(args: UpdateArgs) -> Result<(), crate::output::CommandError> {
     Ok(())
 }
 
+/// Fetch the branches to update and the ones they are based on: `onto` if
+/// given, else the default branch and those they are stacked on.
+fn fetch(
+    targets: &[String],
+    onto: Option<&Base>,
+    default_branch: &str,
+    local_branches: &[String],
+) -> Result<Fetch, String> {
+    let mut names = targets.to_vec();
+    if let Some(onto) = onto {
+        names.push(onto.branch.clone());
+    } else {
+        names.push(default_branch.to_string());
+        let branches = Branches {
+            default: default_branch,
+            local: local_branches,
+        };
+        let mut next = 0;
+        while next < names.len() {
+            if names[next] != default_branch
+                && let Ok(Detection::Found(base)) = branches.detect_base(&names[next])
+                && base.source == BaseSource::Stacked
+                && !names.contains(&base.branch)
+            {
+                names.push(base.branch);
+            }
+            next += 1;
+        }
+    }
+    let mut fetch = update_fetch::fetch(&names)?;
+    // `--onto origin/feature` for `feature` itself is how to deal with
+    // whatever is on its upstream.
+    if let Some(onto) = onto {
+        fetch.forget_upstream(&targets[0], &onto.branch);
+    }
+    Ok(fetch)
+}
+
+/// Base branches on the upstream of their base where that is newer, unless
+/// the base is updated in this run too, or is under review and must stay.
+fn use_newer_upstreams(plans: &mut [Plan], fetch: &Fetch) -> Result<(), String> {
+    let planned: Vec<String> = plans.iter().map(|p| p.branch.clone()).collect();
+    for plan in plans {
+        let Ok(Detection::Found(base)) = &mut plan.detection else {
+            continue;
+        };
+        if planned.contains(&base.branch) {
+            continue;
+        }
+        if let Some(newer) = fetch.newer_upstream(&base.branch)
+            && update_resolve::frozen(&base.branch)?.is_none()
+        {
+            base.branch = newer.upstream.clone();
+            base.boundary = newer.sha.clone();
+        }
+    }
+    Ok(())
+}
+
+/// Fast-forward the bases that are behind their upstream, and base the
+/// planned branches on them again. Where that fails, the upstream stays the
+/// base.
+fn refresh_bases(
+    plans: &mut [Plan],
+    fetch: &Fetch,
+    worktrees: &[crate::git::WorktreeEntry],
+    dry_run: bool,
+) -> Result<Vec<BaseOutcome>, String> {
+    let planned: Vec<String> = plans.iter().map(|p| p.branch.clone()).collect();
+    let mut outcomes: Vec<BaseOutcome> = Vec::new();
+    for plan in plans.iter_mut() {
+        if let Some(parent) = &mut plan.parent_behind
+            && let Some(local) = fetch.local_name(&parent.base)
+        {
+            parent.base = local.to_string();
+        }
+        let Ok(Detection::Found(base)) = &mut plan.detection else {
+            continue;
+        };
+        if planned.contains(&base.branch) {
+            continue;
+        }
+        let stand_in = fetch.local_name(&base.branch).map(str::to_string);
+        let local = stand_in.clone().unwrap_or_else(|| base.branch.clone());
+        let Some(fetched) = fetch.get(&local) else {
+            continue;
+        };
+        // Behind, but left as it is.
+        if stand_in.is_none() && matches!(fetched.relation, Relation::Behind(_)) {
+            continue;
+        }
+        if !outcomes.iter().any(|o| o.branch == local) {
+            outcomes.extend(update_fetch::refresh_base(
+                &local, fetched, worktrees, dry_run,
+            )?);
+        }
+        if !dry_run
+            && outcomes
+                .iter()
+                .any(|o| o.branch == local && o.action == "fast-forwarded")
+        {
+            base.branch = local;
+        }
+    }
+    Ok(outcomes)
+}
+
+/// Point out settings update no longer reads, so they don't silently stop
+/// working.
+fn warn_removed_config() {
+    if crate::git::config::read_string("mate.update.sync").is_some() {
+        update_fetch::warn(
+            "mate.update.sync was removed and is ignored; update fetches what it needs itself (mate.update.fetch)",
+        );
+    }
+}
+
 /// Update the planned branches, bases first, and push them if asked to.
+#[allow(clippy::too_many_arguments)]
 fn execute(
     plans: Vec<Plan>,
     default_branch: &str,
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
+    fetch: &Fetch,
     push: Option<PushMode>,
     resolver: Option<&update_resolve::Resolver>,
     dry_run: bool,
@@ -402,6 +515,7 @@ fn execute(
                     &base,
                     strategy,
                     worktrees,
+                    fetch.get(&plan.branch),
                     resolver,
                     dry_run,
                     base_moved,
@@ -429,7 +543,10 @@ fn execute(
         // would be accepted; it reports the stack on it as if it were.
         let would_auto = outcome.action == "would-resolve"
             && resolver.is_some_and(|r| r.mode == ResolveMode::Auto);
-        if matches!(outcome.action, "rebased" | "merged") || would_auto {
+        if matches!(outcome.action, "rebased" | "merged")
+            || outcome.fast_forwarded.is_some()
+            || would_auto
+        {
             moved.insert(outcome.branch.clone());
         } else if matches!(outcome.action, "resolved" | "would-resolve")
             || outcome
@@ -518,45 +635,6 @@ fn push_mode(args: &UpdateArgs) -> Result<Option<PushMode>, String> {
             "invalid value for mate.update.push: {value:?}; expected \"false\", \"ff\", \"ask\" or \"force\""
         )),
     }
-}
-
-/// `--sync` and `--no-sync` win, then `mate.update.sync`, then no sync.
-fn sync_enabled(args: &UpdateArgs) -> Result<bool, String> {
-    if args.sync {
-        return Ok(true);
-    }
-    if args.no_sync {
-        return Ok(false);
-    }
-    Ok(crate::git::config::read_bool("mate.update.sync")?.unwrap_or(false))
-}
-
-/// Whether a branch to update is stacked on a branch that isn't updated
-/// along with it, as things are now.
-fn has_stacked_target(args: &UpdateArgs) -> Result<bool, String> {
-    if args.onto.is_some() {
-        return Ok(true);
-    }
-    let default_branch = crate::git::default_base_branch()?;
-    let local_branches = crate::git::list_local_branches_with_upstream()?
-        .into_iter()
-        .map(|(branch, _)| branch)
-        .collect::<Vec<_>>();
-    let branches = Branches {
-        default: &default_branch,
-        local: &local_branches,
-        deleted: &[],
-    };
-    let targets = targets(args, &default_branch, &local_branches)?;
-    for target in &targets {
-        if let Ok(Detection::Found(base)) = branches.detect_base(target)
-            && base.source == BaseSource::Stacked
-            && !targets.contains(&base.branch)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn push_decision_required(reason: String) -> crate::output::CommandError {
@@ -671,9 +749,11 @@ fn stack_below(
         let Ok(Detection::Found(parent_base)) = branches.detect_base(&parent) else {
             break;
         };
-        if let Some(behind) =
-            crate::git::behind(&parent, &parent_base, strategy == Strategy::Rebase)?
-        {
+        if let Some(behind) = crate::git::behind(
+            &format!("refs/heads/{parent}"),
+            &parent_base,
+            strategy == Strategy::Rebase,
+        )? {
             deepest_behind = Some((
                 chain.len() + 1,
                 ParentBehind {
@@ -806,17 +886,19 @@ fn stack_order(mut plans: Vec<Plan>, default_branch: &str) -> Vec<Plan> {
     ordered
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_branch(
     branch: &str,
     base: &Base,
     strategy: Strategy,
     worktrees: &[crate::git::WorktreeEntry],
+    fetched: Option<&update_fetch::Fetched>,
     resolver: Option<&update_resolve::Resolver>,
     dry_run: bool,
     base_moved: bool,
 ) -> Result<UpdateOutcome, String> {
-    let tip = crate::git::resolve_ref(&format!("refs/heads/{branch}"))?;
-    let outcome = UpdateOutcome {
+    let mut tip = crate::git::resolve_ref(&format!("refs/heads/{branch}"))?;
+    let mut outcome = UpdateOutcome {
         old_tip: Some(tip.clone()),
         ..UpdateOutcome::new(branch, strategy, dry_run).with_base(base)
     };
@@ -833,6 +915,39 @@ fn update_branch(
         ));
     }
 
+    if let Some(fetched) = fetched {
+        let upstream = &fetched.upstream;
+        let pull = |how: &str| match git_in(worktree.as_deref()) {
+            Some(git) => format!("{git} pull {how}"),
+            None => format!("git checkout {branch} && git pull {how}"),
+        };
+        match fetched.relation {
+            Relation::Current | Relation::Rewritten => {}
+            Relation::Diverged => {
+                return Ok(outcome.skipped(
+                    format!("{upstream} has commits it doesn't; pull them in first"),
+                    Some(pull(match strategy {
+                        Strategy::Rebase => "--rebase",
+                        Strategy::Merge => "--no-rebase",
+                    })),
+                ));
+            }
+            // Reset to drop commits that were pushed: don't bring them back.
+            Relation::Behind(_) if crate::git::was_in_branch(&fetched.sha, branch)? => {}
+            Relation::Behind(commits) => {
+                if !dry_run && let Err(e) = update_fetch::fast_forward(branch, fetched, worktrees) {
+                    return Ok(outcome.skipped(
+                        format!("could not fast-forward to {upstream}: {e}"),
+                        Some(pull("--ff-only")),
+                    ));
+                }
+                tip = fetched.sha.clone();
+                outcome.old_tip = Some(tip.clone());
+                outcome.fast_forwarded = Some(commits);
+            }
+        }
+    }
+
     let verb = match strategy {
         Strategy::Rebase => "rebased",
         Strategy::Merge => "merged",
@@ -840,18 +955,22 @@ fn update_branch(
     if dry_run && base_moved {
         // The base would have moved by now; what it would look like, and so
         // whether this would conflict, can't be known without moving it.
-        let mut outcome = outcome;
         outcome.action = verb;
         return Ok(outcome);
     }
 
-    let behind = crate::git::behind(branch, base, strategy == Strategy::Rebase)?;
+    let behind = crate::git::behind(&tip, base, strategy == Strategy::Rebase)?;
     let mut outcome = UpdateOutcome {
         behind: Some(behind.unwrap_or(0)),
         ..outcome
     };
     if behind.is_none() {
         outcome.action = "up-to-date";
+        return Ok(outcome);
+    }
+    if dry_run && outcome.fast_forwarded.is_some() {
+        // Likewise: the branch itself would have moved by now.
+        outcome.action = verb;
         return Ok(outcome);
     }
 

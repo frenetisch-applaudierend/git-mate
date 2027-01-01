@@ -144,10 +144,17 @@ they are stacked on; detected from the commit graph). Conflict-free or not at al
 
 - No arguments: the current branch. `--all`: every branch, stacks in order.
 - `--merge` merges the base in instead of rebasing. `--onto <branch>` overrides the base.
-- `--dry-run` previews. `--sync` runs `sync` first.
+- `--dry-run` previews.
+- Fetches the branches it updates and their bases first, and fast-forwards those that are
+  behind their remote; no need to `sync` before. `--no-fetch` skips that (offline);
+  `--fetch` fetches even if the user set `mate.update.fetch` to `false`.
+  `data.bases` lists bases that differed from their remote: tell the user about
+  `diverged` ones, since the local base was used without the remote's commits.
+- A branch whose remote has commits it never had is `skipped`; `hint` is the `git pull`
+  that brings them in. Run update again afterwards.
 - Stacks: by default (`mate.update.stack` unset or `ask`) update refuses with
   `decision_required` when a branch you update is stacked on a branch that is behind its
-  own base, and with `--sync` whenever it is stacked at all. Decide up front instead of
+  own base. Decide up front instead of
   waiting for the refusal: pass `--stack` to update the branches below it too (the user
   asked to update the stack, or wants the branch fully up to date with the default
   branch), or `--no-stack` to update only the named branches (the user asked for just
@@ -156,7 +163,7 @@ they are stacked on; detected from the commit graph). Conflict-free or not at al
   branch with the `parentBehind` it is stacked on. Show that to the user and retry with
   their choice. (`--dry-run` shows the same without refusing.)
 - `--push` (same as `--push=ask`) pushes afterwards, asking before a force-push. Without
-  a terminal, a run where a branch would need a force-push (or any run with `--sync`)
+  a terminal, a run where a branch would need a force-push
   refuses with `decision_required`; `data.needsForcePush` lists those branches. The same
   holds when the user set `mate.update.push` to `ask` or `true`. `--push=ff` pushes only
   fast-forwards and reports a rebased, already pushed branch as

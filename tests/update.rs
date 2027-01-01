@@ -758,27 +758,6 @@ fn dry_run_reports_parent_behind_without_a_decision() {
 }
 
 #[test]
-fn stack_config_ask_requires_a_decision_before_syncing() {
-    // bar is not behind main yet, but could be after the sync.
-    let repo = stack();
-    let dir = repo.path();
-    repo.git(&["config", "mate.update.stack", "ask"]);
-    let foo_before = tip(dir, "foo");
-
-    let data = update_decision_required(dir, &["foo", "--sync"]);
-    assert_eq!(data["setting"], "mate.update.stack");
-    assert_eq!(tip(dir, "foo"), foo_before);
-}
-
-#[test]
-fn sync_without_stacked_branches_needs_no_stack_decision() {
-    let repo = behind_main();
-
-    let data = update_json(repo.path(), &["--sync"]);
-    assert_eq!(data["branches"][0]["action"], "rebased");
-}
-
-#[test]
 fn stack_flag_updates_parent_first() {
     let repo = stack_behind_main();
     let dir = repo.path();
@@ -944,18 +923,6 @@ fn push_config_ask_needs_no_decision_without_force_push() {
 }
 
 #[test]
-fn push_ask_with_sync_requires_a_decision_before_syncing() {
-    let setup = remote_feature_behind_main(false);
-    let dir = setup.local_path();
-    let before = tip(dir, "feature");
-
-    let data = update_decision_required(dir, &["--push=ask", "--sync"]);
-    assert_eq!(data["setting"], "mate.update.push");
-    assert!(data.get("needsForcePush").is_none());
-    assert_eq!(tip(dir, "feature"), before);
-}
-
-#[test]
 fn push_ask_dry_run_needs_no_decision() {
     let setup = remote_feature_behind_main(true);
 
@@ -996,7 +963,7 @@ fn force_push_fails_if_remote_moved_since_last_fetch() {
     setup.push_commit_to_remote_branch("feature", "someone else's work");
     let remote_before = remote_tip(&setup, "feature");
 
-    let data = update_json(dir, &["--push=force"]);
+    let data = update_json(dir, &["--push=force", "--no-fetch"]);
     let feature = entry(&data, "feature");
     assert_eq!(feature["action"], "rebased");
     assert_eq!(feature["push"], "failed");
@@ -1011,7 +978,7 @@ fn force_push_never_overwrites_commits_the_branch_never_had() {
     common::git(dir, &["fetch", "-q"]);
     let remote_before = remote_tip(&setup, "feature");
 
-    let data = update_json(dir, &["--push=force"]);
+    let data = update_json(dir, &["--push=force", "--no-fetch"]);
     let feature = entry(&data, "feature");
     assert_eq!(feature["action"], "rebased");
     assert_eq!(feature["push"], "failed");
@@ -1124,7 +1091,7 @@ fn push_does_not_recreate_a_merged_branch_when_local_main_lags_and_origin_head_i
     setup.local_fetch();
     common::git(dir, &["remote", "set-head", "origin", "-d"]);
 
-    let data = update_json(dir, &["feature", "--push"]);
+    let data = update_json(dir, &["feature", "--push", "--no-fetch"]);
     assert_eq!(entry(&data, "feature")["push"], "skipped");
     assert_eq!(remote_tip(&setup, "feature"), None);
 }
@@ -1239,7 +1206,7 @@ fn force_push_to_push_remote_leases_its_tracking_branch() {
     assert_eq!(bare_tip(fork.path(), "feature"), fork_before);
 }
 
-// --- --sync ---
+// --- fetching ---
 
 /// `feature` checked out; `main` moved on only on the remote.
 fn main_moved_on_remote() -> common::RepoWithRemote {
@@ -1251,51 +1218,272 @@ fn main_moved_on_remote() -> common::RepoWithRemote {
     setup
 }
 
-#[test]
-fn without_sync_the_local_base_is_used() {
-    let setup = main_moved_on_remote();
-    let data = update_json(setup.local_path(), &[]);
-    assert_eq!(entry(&data, "feature")["action"], "up-to-date");
-    assert!(data.get("sync").is_none());
+/// `feature` checked out with one pushed commit.
+fn pushed_feature() -> common::RepoWithRemote {
+    let setup = common::RepoWithRemote::new();
+    let dir = setup.local_path();
+    common::git(dir, &["checkout", "-q", "-b", "feature"]);
+    commit_file(dir, "feature.txt", "feature");
+    common::git(dir, &["push", "-q", "-u", "origin", "feature"]);
+    setup
 }
 
 #[test]
-fn sync_flag_syncs_first() {
+fn fetches_and_fast_forwards_the_base_first() {
     let setup = main_moved_on_remote();
     let dir = setup.local_path();
 
-    let data = update_json(dir, &["--sync"]);
-    assert_eq!(data["sync"]["dryRun"], false);
-    let main = data["sync"]["branches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["branch"] == "main")
-        .unwrap();
-    assert_eq!(main["action"], "fast-forwarded");
+    let data = update_json(dir, &[]);
+    assert_eq!(data["fetched"], true);
+    assert_eq!(data["bases"][0]["branch"], "main");
+    assert_eq!(data["bases"][0]["action"], "fast-forwarded");
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["base"], "main");
+    assert_eq!(feature["behind"], 1);
+    assert_eq!(remote_tip(&setup, "main"), Some(tip(dir, "main")));
+    assert!(is_ancestor(dir, "main", "feature"));
+}
+
+#[test]
+fn no_fetch_uses_the_local_base() {
+    let setup = main_moved_on_remote();
+    let data = update_json(setup.local_path(), &["--no-fetch"]);
+    assert_eq!(data["fetched"], false);
+    assert_eq!(entry(&data, "feature")["action"], "up-to-date");
+}
+
+#[test]
+fn fetch_config_turns_fetching_off_and_the_flag_overrides_it() {
+    let setup = main_moved_on_remote();
+    let dir = setup.local_path();
+    setup.local_git(&["config", "mate.update.fetch", "false"]);
+
+    let data = update_json(dir, &[]);
+    assert_eq!(data["fetched"], false);
+    assert_eq!(entry(&data, "feature")["action"], "up-to-date");
+
+    let data = update_json(dir, &["--fetch"]);
+    assert_eq!(data["fetched"], true);
     assert_eq!(entry(&data, "feature")["action"], "rebased");
+}
+
+#[test]
+fn unreachable_remote_is_an_error_unless_not_fetching() {
+    let setup = main_moved_on_remote();
+    let dir = setup.local_path();
+    setup.local_git(&["remote", "set-url", "origin", "/nonexistent/repo.git"]);
+    let before = tip(dir, "feature");
+
+    update_error(dir, &[], &["--no-fetch"]);
+    assert_eq!(tip(dir, "feature"), before);
+    update_json(dir, &["--no-fetch"]);
+}
+
+#[test]
+fn fetches_only_the_branches_involved() {
+    let setup = main_moved_on_remote();
+    setup.push_branch_to_remote("unrelated");
+
+    update_json(setup.local_path(), &[]);
+    assert!(!setup.remote_tracking_exists("refs/remotes/origin/unrelated"));
+}
+
+#[test]
+fn dry_run_previews_with_the_fetched_base() {
+    let setup = main_moved_on_remote();
+    let dir = setup.local_path();
+    let (main, feature_tip) = (tip(dir, "main"), tip(dir, "feature"));
+
+    let data = update_json(dir, &["--dry-run"]);
+    assert_eq!(data["bases"][0]["action"], "fast-forwarded");
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["base"], "main");
+    assert_eq!(tip(dir, "main"), main);
+    assert_eq!(tip(dir, "feature"), feature_tip);
+}
+
+#[test]
+fn refusing_for_a_decision_moves_no_branch() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    setup.push_file_commit_to_remote("main.txt", "main", "remote main");
+    let (main, feature) = (tip(dir, "main"), tip(dir, "feature"));
+
+    let data = update_decision_required(dir, &["--push"]);
+    assert_eq!(data["needsForcePush"], serde_json::json!(["feature"]));
+    assert_eq!(tip(dir, "main"), main);
+    assert_eq!(tip(dir, "feature"), feature);
+}
+
+#[test]
+fn base_that_cannot_be_fast_forwarded_is_replaced_by_its_upstream() {
+    let setup = main_moved_on_remote();
+    let dir = setup.local_path();
+    let linked = tempfile::TempDir::new().unwrap();
+    let main_wt = linked.path().join("main");
+    common::git(
+        dir,
+        &["worktree", "add", "-q", main_wt.to_str().unwrap(), "main"],
+    );
+    std::fs::write(main_wt.join("main.txt"), "in the way").unwrap();
+    let main = tip(dir, "main");
+
+    let data = update_json(dir, &[]);
+    assert_eq!(data["bases"][0]["action"], "used-upstream");
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["base"], "origin/main");
+    assert_eq!(tip(dir, "main"), main);
     assert!(is_ancestor(dir, "origin/main", "feature"));
 }
 
 #[test]
-fn sync_config_syncs_first_and_no_sync_overrides_it() {
+fn diverged_base_is_used_as_it_is() {
     let setup = main_moved_on_remote();
     let dir = setup.local_path();
-    setup.local_git(&["config", "mate.update.sync", "true"]);
-
-    let data = update_json(dir, &["--no-sync"]);
-    assert!(data.get("sync").is_none());
-    assert_eq!(entry(&data, "feature")["action"], "up-to-date");
+    commit_on(dir, "main", "local.txt", "local");
+    let main = tip(dir, "main");
 
     let data = update_json(dir, &[]);
-    assert!(data.get("sync").is_some());
+    assert_eq!(data["bases"][0]["action"], "diverged");
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["base"], "main");
+    assert_eq!(tip(dir, "main"), main);
+    assert!(is_ancestor(dir, "main", "feature"));
+    assert!(!is_ancestor(dir, "origin/main", "feature"));
+}
+
+#[test]
+fn onto_fetches_that_base() {
+    let setup = main_moved_on_remote();
+    let dir = setup.local_path();
+
+    let data = update_json(dir, &["--onto", "origin/main"]);
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["base"], "origin/main");
+    assert!(is_ancestor(
+        dir,
+        &remote_tip(&setup, "main").unwrap(),
+        "feature"
+    ));
+}
+
+#[test]
+fn branch_behind_its_upstream_is_fast_forwarded_first() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    setup.push_commit_to_remote_branch("feature", "someone else's work");
+    let theirs = remote_tip(&setup, "feature").unwrap();
+
+    let dry = update_json(dir, &["--dry-run"]);
+    assert_eq!(entry(&dry, "feature")["fastForwarded"], 1);
+    assert_ne!(tip(dir, "feature"), theirs);
+
+    let data = update_json(dir, &[]);
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "up-to-date");
+    assert_eq!(feature["fastForwarded"], 1);
+    assert_eq!(tip(dir, "feature"), theirs);
+}
+
+#[test]
+fn fast_forwarded_and_rebased_branch_can_be_force_pushed() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    let scratch = tempfile::TempDir::new().unwrap();
+    let s = scratch.path();
+    common::git(
+        s,
+        &["clone", "-q", setup.bare_path().to_str().unwrap(), "."],
+    );
+    common::git(s, &["config", "user.email", "test@test.com"]);
+    common::git(s, &["config", "user.name", "Test"]);
+    common::git(s, &["checkout", "-q", "feature"]);
+    commit_file(s, "theirs.txt", "theirs");
+    common::git(s, &["push", "-q"]);
+    setup.push_file_commit_to_remote("main.txt", "main", "remote main");
+
+    let data = update_json(dir, &["--push=force", "--dry-run"]);
+    assert_eq!(entry(&data, "feature")["push"], "forced");
+
+    let data = update_json(dir, &["--push=force"]);
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "rebased");
+    assert_eq!(feature["fastForwarded"], 1);
+    assert_eq!(feature["push"], "forced");
+    assert!(dir.join("theirs.txt").exists());
+    assert!(is_ancestor(dir, "main", "feature"));
+    assert_eq!(remote_tip(&setup, "feature"), Some(tip(dir, "feature")));
+}
+
+#[test]
+fn branch_whose_upstream_has_foreign_commits_is_skipped() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    setup.push_commit_to_remote_branch("feature", "someone else's work");
+    setup.push_file_commit_to_remote("main.txt", "main", "remote main");
+    commit_file(dir, "mine.txt", "mine");
+    let before = tip(dir, "feature");
+    let remote_before = remote_tip(&setup, "feature");
+
+    let data = update_json(dir, &["--push=force"]);
+    let feature = entry(&data, "feature");
+    assert_eq!(feature["action"], "skipped");
+    assert_eq!(feature["hint"], "git pull --rebase");
+    assert_eq!(tip(dir, "feature"), before);
+    assert_eq!(remote_tip(&setup, "feature"), remote_before);
+}
+
+#[test]
+fn branch_amended_after_pushing_is_updated() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    setup.push_file_commit_to_remote("main.txt", "main", "remote main");
+    std::fs::write(dir.join("feature.txt"), "amended").unwrap();
+    common::git(dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+
+    let data = update_json(dir, &[]);
     assert_eq!(entry(&data, "feature")["action"], "rebased");
 }
 
-/// `main` ← `bar` ← `foo`, `bar` pushed and checked out is `foo`; on the
-/// remote, `bar` was then squash-merged into `main` and deleted.
-#[cfg(unix)]
-fn stack_with_parent_squash_merged_on_remote() -> common::RepoWithRemote {
+#[test]
+fn commits_dropped_by_a_reset_are_not_brought_back() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    commit_file(dir, "dropped.txt", "dropped");
+    common::git(dir, &["push", "-q"]);
+    common::git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let before = tip(dir, "feature");
+
+    let data = update_json(dir, &[]);
+    assert!(entry(&data, "feature").get("fastForwarded").is_none());
+    assert_eq!(tip(dir, "feature"), before);
+}
+
+#[test]
+fn stacked_base_is_fetched_too() {
+    let setup = pushed_feature();
+    let dir = setup.local_path();
+    common::git(dir, &["checkout", "-q", "-b", "child"]);
+    commit_file(dir, "child.txt", "child");
+    setup.push_commit_to_remote_branch("feature", "someone else's work");
+
+    let data = update_json(dir, &[]);
+    assert_eq!(data["bases"][0]["branch"], "feature");
+    let child = entry(&data, "child");
+    assert_eq!(child["action"], "rebased");
+    assert_eq!(child["base"], "feature");
+    assert_eq!(child["baseSource"], "stacked");
+    assert_eq!(remote_tip(&setup, "feature"), Some(tip(dir, "feature")));
+    assert!(is_ancestor(dir, "feature", "child"));
+}
+
+#[test]
+fn parent_squash_merged_on_the_remote_is_dropped() {
     let setup = common::RepoWithRemote::new();
     let dir = setup.local_path();
     common::git(dir, &["checkout", "-q", "-b", "bar"]);
@@ -1316,39 +1504,8 @@ fn stack_with_parent_squash_merged_on_remote() -> common::RepoWithRemote {
     common::git(o, &["merge", "-q", "--squash", "origin/bar"]);
     common::git(o, &["commit", "-q", "-m", "squashed bar"]);
     common::git(o, &["push", "-q", "origin", "main", ":bar"]);
-    setup
-}
 
-/// Make the first ref update in `dir` (from now on) delete local branch
-/// `branch`, as `sync` does when told to delete a branch whose remote is
-/// gone.
-#[cfg(unix)]
-fn delete_branch_on_next_ref_update(dir: &Path, branch: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let marker = dir.join(".git").join("deleted-by-hook");
-    let hook = dir.join(".git").join("hooks").join("reference-transaction");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\ntest \"$1\" = committed || exit 0\ntest -e '{marker}' && exit 0\n\
-             touch '{marker}'\ngit branch -q -D {branch}\n",
-            marker = marker.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn merged_parent_deleted_by_sync_is_still_dropped() {
-    let setup = stack_with_parent_squash_merged_on_remote();
-    let dir = setup.local_path();
-    delete_branch_on_next_ref_update(dir, "bar");
-
-    let data = update_json(dir, &["--sync", "--no-stack", "foo"]);
-    assert!(!setup.local_branch_exists("bar"), "the hook deleted bar");
+    let data = update_json(dir, &["foo"]);
     let foo = entry(&data, "foo");
     assert_eq!(foo["base"], "main");
     assert_eq!(foo["baseSource"], "mergedParent");
