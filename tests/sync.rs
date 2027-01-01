@@ -1678,33 +1678,6 @@ fn no_behind_base_hint_when_up_to_date_or_on_default_branch() {
     assert!(data["currentBranch"].get("behindBase").is_none());
 }
 
-#[test]
-fn update_sync_leaves_out_the_behind_base_hint() {
-    let repo = common::RepoWithoutRemote::new();
-    let dir = repo.path();
-    repo.git(&["checkout", "-q", "-b", "feature"]);
-    commit_file(dir, "feature.txt", "feature", "feature");
-    repo.git(&["checkout", "-q", "main"]);
-    commit_file(dir, "main.txt", "main", "main");
-    repo.git(&["checkout", "-q", "feature"]);
-
-    let output = common::git_mate()
-        .args(["--json", "update", "--sync"])
-        .current_dir(dir)
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let json = common::parse_single_json(&output);
-    assert!(
-        json["data"]["sync"]["currentBranch"]
-            .get("behindBase")
-            .is_none()
-    );
-    assert_eq!(json["data"]["branches"][0]["action"], "rebased");
-}
-
 // --- --delete / --keep ---
 
 /// `feature/merged` (merged into main) and `feature/unmerged` (pushed work

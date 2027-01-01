@@ -10,8 +10,7 @@ mod run;
 mod worktree;
 
 pub use base::{
-    Base, BaseSource, DeletedBranch, Detection, behind, behind_base, branch_ref,
-    default_base_branch, detect_base,
+    Base, BaseSource, Detection, behind, behind_base, branch_ref, default_base_branch, detect_base,
 };
 pub use branch::{
     Tracking, can_checkout_in, checkout, checkout_force_in, checkout_in, checkout_new_in,
@@ -28,10 +27,11 @@ pub use merge::{
 pub use push::{push_branch, push_target};
 pub use refs::{
     commit_exists, commit_summary, count_commits, count_commits_not_in, is_ancestor, resolve_ref,
-    update_ref, update_ref_from,
+    update_ref, update_ref_from, was_in_branch,
 };
 pub use remote::{
-    fetch, fetch_all, list_remote_tracking_refs, list_remotes, ls_remote, remote_urls,
+    RemoteBranch, fetch, fetch_all, fetch_branches, list_remote_tracking_refs,
+    list_remote_upstreams, list_remotes, ls_remote, remote_urls,
 };
 pub use run::{is_verbose, set_verbose};
 /// Plain git invocations, for modules outside `git` that drive git directly.

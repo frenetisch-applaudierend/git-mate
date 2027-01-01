@@ -111,10 +111,6 @@ pub struct SyncArgs {
         help = "How to handle branches that diverged from their upstream [default: mate.sync.diverged, else merge]"
     )]
     pub diverged: Option<DivergedStrategy>,
-    /// Don't check whether the current branch is behind its base (when
-    /// `git mate update --sync` is about to update it anyway).
-    #[arg(skip)]
-    pub skip_behind_base: bool,
 }
 
 /// How to bring a diverged branch back in line with its upstream.
@@ -158,7 +154,7 @@ struct BehindBase {
 /// What sync did, as reported by `--json`.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncData {
+struct SyncData {
     dry_run: bool,
     branches: Vec<BranchOutcome>,
     current_branch: CurrentBranchOutcome,
@@ -215,7 +211,7 @@ fn decisions(args: &SyncArgs) -> std::collections::HashMap<String, Choice> {
 
 /// Sync, printing the human-readable report (unless in JSON mode) and
 /// returning what was done.
-pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
+fn sync(args: SyncArgs) -> Result<SyncData, String> {
     let json = crate::output::json_mode();
     let dry_run = args.dry_run;
     let mut branch_outcomes: Vec<BranchOutcome> = Vec::new();
@@ -482,8 +478,7 @@ pub fn sync(args: SyncArgs) -> Result<SyncData, String> {
 
     let behind_base = match current_branch.as_deref() {
         Some(branch)
-            if !args.skip_behind_base
-                && !current_branch_pruned
+            if !current_branch_pruned
                 && branch != "HEAD"
                 && crate::git::commit_exists(&format!("refs/heads/{branch}")) =>
         {

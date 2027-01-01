@@ -15,6 +15,7 @@ pub mod sync;
 mod sync_chooser;
 mod sync_report;
 pub mod update;
+mod update_fetch;
 mod update_push;
 mod update_report;
 mod update_resolve;

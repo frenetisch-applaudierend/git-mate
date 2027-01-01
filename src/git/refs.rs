@@ -61,6 +61,24 @@ pub fn count_commits_not_in(from: &[&str], to: &str) -> Result<usize, String> {
         .map_err(|e| format!("unexpected `git rev-list --count` output: {e}"))
 }
 
+/// Whether local `branch` contained `sha` at some point, as far as its reflog
+/// goes back.
+pub fn was_in_branch(sha: &str, branch: &str) -> Result<bool, String> {
+    let output = run_output(&[
+        "reflog",
+        "show",
+        "--format=%H",
+        &format!("refs/heads/{branch}"),
+    ])?;
+    let mut seen = std::collections::HashSet::new();
+    for tip in output.lines().filter(|tip| seen.insert(*tip)) {
+        if is_ancestor(sha, tip)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The abbreviated hash and subject line of `rev`.
 pub fn commit_summary(rev: &str) -> Result<(String, String), String> {
     let output = run_output(&["log", "-1", "--format=%h%x00%s", rev])?;

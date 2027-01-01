@@ -42,6 +42,10 @@ pub struct UpdateOutcome {
     /// Commits the base had that the branch didn't, before updating.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<usize>,
+    /// Commits its own upstream had that the branch didn't, and that it was
+    /// fast-forwarded to before updating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_forwarded: Option<usize>,
     /// Uncommitted changes could not be reapplied and were left in the stash.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stash_kept: bool,
@@ -78,6 +82,7 @@ impl UpdateOutcome {
             merged_parent: None,
             strategy,
             behind: None,
+            fast_forwarded: None,
             stash_kept: false,
             parent_behind: None,
             reason: None,
@@ -128,6 +133,7 @@ impl UpdateOutcome {
 
     fn updated(&self) -> bool {
         matches!(self.action, "rebased" | "merged")
+            || (self.action == "up-to-date" && self.fast_forwarded.is_some())
     }
 
     /// The text next to the branch name.
@@ -189,7 +195,11 @@ impl UpdateOutcome {
             ),
             _ => String::new(),
         };
-        format!("{action}{push}")
+        let fast_forwarded = match self.fast_forwarded {
+            Some(n) => format!("{would}fast-forwarded to its upstream ({}), ", commits(n)),
+            None => String::new(),
+        };
+        format!("{fast_forwarded}{action}{push}")
     }
 }
 
@@ -215,7 +225,7 @@ pub fn print(outcomes: &[UpdateOutcome]) {
         style("Up to date").dim().bold(),
         outcomes
             .iter()
-            .filter(|o| o.action == "up-to-date" && !o.needs_attention()),
+            .filter(|o| o.action == "up-to-date" && !o.updated() && !o.needs_attention()),
         column,
     );
 
